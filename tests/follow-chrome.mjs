@@ -46,9 +46,13 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
     element('follow-status');
   }
   const ramps = [];
+  const worklets = [];
   const param = (name) => ({
     name, value: 0,
     setTargetAtTime(v, t, tau) { ramps.push({ name: this.name, v, tau }); this.value = v; }
+    setValueAtTime(v) { this.value = v; }
+    linearRampToValueAtTime(v) { this._linear = (this._linear || 0) + 1; this._linearTo = v; }
+    cancelScheduledValues() {}
   });
   let n = 0;
   const node = () => {
@@ -75,6 +79,7 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
     createDynamicsCompressor() { return node(); }
     createWaveShaper() { return node(); }
     createAnalyser() { return node(); }
+    createDelay() { this.delays = (this.delays || 0) + 1; return node(); }
   }
   const posted = [];
   const winListeners = {};
@@ -89,7 +94,15 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
     setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {},
     AudioContext: FakeContext,
-    AudioWorkletNode: class { constructor() { return node(); } },
+    AudioWorkletNode: class {
+      constructor(_ctx, name, opts) {
+        const made = node();
+        made.workletName = name;
+        made.inputs = opts && opts.numberOfInputs;
+        worklets.push(made);
+        return made;
+      }
+    },
     window: win,
     document: {
       getElementById: element,
@@ -110,7 +123,7 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
   vm.runInContext(SRC.slice(0, last) + 'globalThis.audit = { state, presetParams, follow: () => follow };\n' + SRC.slice(last), sandbox);
   const audit = sandbox.audit;
   const page = {
-    element, posted, ramps, timers, audit,
+    element, posted, ramps, timers, audit, worklets,
     state: () => audit.state,
     graph: () => audit.state.graph,
     deliver(data, { source = win, origin = ORIGIN } = {}) {

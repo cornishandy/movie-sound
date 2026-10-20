@@ -43,7 +43,7 @@
       padding: 14px;
     }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    .dyn { grid-template-columns: 1fr 1fr 1fr; }
+    .dyn { grid-template-columns: 1fr 1fr; }
     label { display: block; color: var(--text-muted); font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 6px; }
     select, button {
       width: 100%;
@@ -67,7 +67,7 @@
       border-radius: 10px;
       display: block;
     }
-    .meters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+    .meters { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
     .meter {
       background: var(--bg-secondary);
       border-radius: 8px;
@@ -96,7 +96,7 @@
     <header>
       <div>
         <h1>Movie DSP bridge</h1>
-        <p class="chain">BlackHole in, iFi Pro iDSD out. <b>HPF → 3-band EQ → Auto-Balance / Bass-only Leveler → Loudness Match → Fast / Look-ahead Limiter → Clean / Warm Ceiling</b></p>
+        <p class="chain">BlackHole in, iFi Pro iDSD out. <b>HPF → 3-band EQ → Room → Leveler → Loudness Match → Limiter → Clean / Warm Ceiling</b></p>
       </div>
       <div id="latency">AudioContext output latency —</div>
     </header>
@@ -118,17 +118,19 @@
         <div class="grid dyn">
           <div>
             <label for="dyn-leveler">Leveler</label>
-            <select id="dyn-leveler">
+            <select id="dyn-leveler" title="Auto-balancing leveler.">
               <option value="full" selected>Full</option>
               <option value="slow">Slow</option>
               <option value="bass">Bass only</option>
+              <option value="peaks" title="Softens the tallest bass hits. Other sounds can still dip. Adds about 5 ms of delay and lowers overall level by 8 dB.">Bass peaks</option>
             </select>
           </div>
           <div>
             <label for="dyn-limiter">Limiter</label>
-            <select id="dyn-limiter">
+            <select id="dyn-limiter" title="Safety limiter.">
               <option value="fast" selected>Fast</option>
               <option value="lookahead">Look-ahead</option>
+              <option value="truepeak" title="Catches peaks between audio samples. Adds about 6 ms of delay.">True peak</option>
             </select>
           </div>
           <div>
@@ -136,6 +138,15 @@
             <select id="dyn-ceiling">
               <option value="clean" selected>Clean</option>
               <option value="warm">Warm</option>
+            </select>
+          </div>
+          <div>
+            <label for="dyn-room">Room</label>
+            <select id="dyn-room" title="Room: optional. It does not level the music.">
+              <option value="off" selected>Off</option>
+              <option value="unmud" title="Reduces thick, boomy sound when bass is loud. Can also thin low voices.">Unmud</option>
+              <option value="centre" title="Makes very wide bass more centred. Some film effects may sound narrower.">Centre bass</option>
+              <option value="both" title="Unmud and Centre bass are on together.">Both</option>
             </select>
           </div>
         </div>
@@ -165,6 +176,7 @@
         <div class="meter">Loudness trim<span id="meter-match">0.0 dB</span></div>
         <div class="meter">Limiter reduction<span id="meter-limiter">0.0 dB</span></div>
         <div class="meter">Ceiling<span id="meter-ceiling">clean</span></div>
+        <div class="meter">Room<span id="meter-room">off</span></div>
       </div>
     </section>
   </main>

@@ -296,7 +296,13 @@ const tests = [];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRIDGE = path.join(ROOT, 'bridge');
 // Andy's Tidal miniplayer extension (github.com/cornishandy/tidal-miniplayer-extension), source of the worklets.
-const TIDAL = process.env.TIDAL_EXTENSION_DIR || path.join(os.homedir(), 'Documents/ChatGPT/tidal-miniplayer-extension');
+function tidalExtensionDir() {
+  if (process.env.TIDAL_EXTENSION_DIR) return process.env.TIDAL_EXTENSION_DIR;
+  const sibling = path.resolve(ROOT, '..', 'tidal-miniplayer-extension');
+  if (fs.existsSync(path.join(sibling, 'dynamics.worklet.js'))) return sibling;
+  return path.join(os.homedir(), 'Documents/ChatGPT/tidal-miniplayer-extension');
+}
+const TIDAL = tidalExtensionDir();
 function test(name, fn) { tests.push([name, fn]); }
 
 test('audio bridge refuses mics, BlackHole loops, and any audio device during import', async () => {

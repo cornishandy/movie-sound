@@ -273,10 +273,11 @@ export function makeWarmCurve(points = 8193) {
 export function normaliseDynamics(d) {
   const x = d || {};
   return {
-    leveler: ['full', 'slow', 'bass'].includes(x.leveler) ? x.leveler : 'full',
+    leveler: ['full', 'slow', 'bass', 'peaks'].includes(x.leveler) ? x.leveler : 'full',
     match: x.match === true,
-    limiter: ['fast', 'lookahead'].includes(x.limiter) ? x.limiter : 'fast',
-    ceiling: ['clean', 'warm'].includes(x.ceiling) ? x.ceiling : 'clean'
+    limiter: ['fast', 'lookahead', 'truepeak'].includes(x.limiter) ? x.limiter : 'fast',
+    ceiling: ['clean', 'warm'].includes(x.ceiling) ? x.ceiling : 'clean',
+    room: ['off', 'unmud', 'centre', 'both'].includes(x.room) ? x.room : 'off'
   };
 }
 
@@ -312,7 +313,13 @@ export function presetParams(name) {
 // The extension's slider ranges (popup.html; Bass 0..28 and Mid/High -12..12 since extension 1.5.8 / Movie Sound 1.1.1).
 // A value outside them is refused, never clamped.
 export const CHROME_PARAM_RANGES = { bass: [0, 28], hpf: [20, 200], mid: [-12, 12], high: [-12, 12], gain: [0.5, 2.5], semitones: [-12, 12] };
-const DYNAMICS_CHOICES = { leveler: ['full', 'slow', 'bass'], limiter: ['fast', 'lookahead'], ceiling: ['clean', 'warm'] };
+const DYNAMICS_CHOICES = {
+  leveler: ['full', 'slow', 'bass', 'peaks'],
+  limiter: ['fast', 'lookahead', 'truepeak'],
+  ceiling: ['clean', 'warm'],
+  room: ['off', 'unmud', 'centre', 'both']
+};
+const DYNAMICS_KEYS = new Set([...Object.keys(DYNAMICS_CHOICES), 'match']);
 const isPlainObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 
 // Checked before chromeEffectiveParams, whose `|| 30`-style defaults would otherwise turn a broken value into a different sound.
@@ -336,6 +343,9 @@ export function validChromeParams(p) {
 export function validChromeDynamics(d) {
   if (d == null) return true; // never saved: the defaults apply, as in the extension
   if (!isPlainObject(d)) return false;
+  for (const key of Object.keys(d)) {
+    if (!DYNAMICS_KEYS.has(key)) return false;
+  }
   for (const [key, choices] of Object.entries(DYNAMICS_CHOICES)) {
     if (own(d, key) && !choices.includes(d[key])) return false;
   }
@@ -495,6 +505,8 @@ function wireGraph(ctx, source, params, dynamics, meters) {
   let bandLevelerNode = null;
   let matchNode = null;
   let lookaheadNode = null;
+  let bassSlot = null;
+  meters.peaks = 0; meters.truepeak = 0; meters.unmud = 0;
   const makeDyn = (name, numberOfInputs) => {
     try {
       const node = new AudioWorkletNode(ctx, name, {
@@ -506,9 +518,17 @@ function wireGraph(ctx, source, params, dynamics, meters) {
       });
       node.port.onmessage = (event) => {
         const data = event.data || {};
+        const slot = bassSlot;
+        if (name === 'unmud' && (!slot || slot.unmud !== node)) return;
+        if (name === 'centre-bass' && (!slot || slot.centre !== node)) return;
+        if (name === 'bass-peaks' && (!slot || slot.peaks !== node)) return;
+        if (name === 'true-peak' && (!slot || slot.truepeak !== node)) return;
         if (name === 'band-leveler' && typeof data.red === 'number') meters.band = data.red;
         if (name === 'lookahead-limiter' && typeof data.red === 'number') meters.lookahead = data.red;
         if (name === 'loudness-match' && typeof data.trim === 'number') meters.trim = data.trim;
+        if (name === 'unmud' && typeof data.dip === 'number') { meters.unmud = data.dip; slot.callbacks++; }
+        if (name === 'bass-peaks' && typeof data.red === 'number') { meters.peaks = data.red; slot.callbacks++; }
+        if (name === 'true-peak' && typeof data.red === 'number') { meters.truepeak = data.red; slot.callbacks++; }
       };
       return node;
     } catch (err) {
@@ -607,13 +627,671 @@ function wireGraph(ctx, source, params, dynamics, meters) {
     pitchWetGain,
     pitchDryGain,
     pitchNode,
+    levelerOut,
+    masterLimiter,
+    limiterOut,
     // Changes jump while the graph is being set up, and glide once start() marks it live.
     ctx,
-    live: false
+    audioCtx: ctx,
+    meters,
+    makeDyn,
+    wired: true,
+    live: false,
+    dynError: null,
+    _br: emptyBass()
   };
+  bassSlot = graph._br;
   applyPresetToGraph(graph, params, dyn);
   applyDynamicsToGraph(graph, dyn, params);
   return graph;
+}
+
+// Bass room (1.6.0). Same splice, fade and park rules as the Tidal extension's offscreen.js.
+// New stages are created when selected and removed when off. The fresh default start never inserts them.
+const BASS_FADE = 0.04;
+const BASS_DIP_DOWN = 0.01;
+const BASS_DIP_UP = 0.02;
+
+function emptyBass() {
+  return {
+    gen: 0, timers: [], key: '', phase: 'idle',
+    unmud: null, centre: null, peaks: null, truepeak: null,
+    roomDry: null, roomWet: null, peaksDry: null, peaksWet: null, tpGain: null, preLim: null,
+    pad: { bypass: null, peaksDry: null, lookahead: null, fast: null, truepeak: null },
+    roomSpliced: false, postSpliced: false, split: false,
+    appliedRoom: 'off', appliedPeaks: false, appliedLimiter: 'fast', appliedLeveler: 'full',
+    peaksFailed: false, tpFailed: false, roomFailed: false, callbacks: 0
+  };
+}
+
+function bassWant(g, slot, dynamics, params) {
+  const d = normaliseDynamics(dynamics);
+  const compOff = !params || params.autoBalance === false;
+  const s = slot;
+  const peaks = !compOff && d.leveler === 'peaks' && !s.peaksFailed;
+  const truepeak = d.limiter === 'truepeak' && !s.tpFailed;
+  let limiter = d.limiter;
+  if (limiter === 'truepeak' && !truepeak) limiter = g && g.lookaheadNode ? 'lookahead' : 'fast';
+  if (limiter === 'lookahead' && !(g && g.lookaheadNode)) limiter = 'fast';
+  let leveler = compOff ? 'bypass' : d.leveler;
+  if (leveler === 'bass' && !(g && g.bandLevelerNode)) leveler = 'full';
+  if (leveler === 'peaks' && !peaks) leveler = compOff ? 'bypass' : 'full';
+  const room = s.roomFailed ? 'off' : d.room;
+  return { room, peaks, truepeak, limiter, leveler, compOff };
+}
+
+function wantKey(w) { return w.room + '|' + (w.peaks ? 1 : 0) + '|' + (w.truepeak ? 1 : 0); }
+
+function heldGain(p, now) {
+  if (!p) return 0;
+  const f = p._brFade;
+  if (!f || !(f.dur > 0)) return +p.value || 0;
+  const t = Math.max(0, Math.min(1, ((now || 0) - f.start) / f.dur));
+  return f.from + (f.to - f.from) * t;
+}
+
+function rampGain(node, to, dur, ctx) {
+  if (!node || !node.gain) return;
+  const p = node.gain;
+  const now = ctx && typeof ctx.currentTime === 'number' ? ctx.currentTime : 0;
+  if (!ctx || !(dur > 0) || typeof p.linearRampToValueAtTime !== 'function' || typeof p.setValueAtTime !== 'function') {
+    try { if (p.cancelScheduledValues) p.cancelScheduledValues(now); } catch (_) {}
+    p.value = to;
+    p._brFade = null;
+    return;
+  }
+  const from = heldGain(p, now);
+  try { p.cancelScheduledValues(now); } catch (_) {}
+  p.setValueAtTime(from, now);
+  p.linearRampToValueAtTime(to, now + dur);
+  p._brFade = { from, to, start: now, dur };
+}
+
+function rampLeveler(g, tgt, dur, ctx) {
+  let wet = tgt.wet, bypass = tgt.bypass, band = tgt.band;
+  const sum = wet + bypass + band;
+  if (sum > 1.000001) { const s = 1 / sum; wet *= s; bypass *= s; band *= s; }
+  rampGain(g.autoBalanceWetGain, wet, dur, ctx);
+  rampGain(g.autoBalanceBypassGain, bypass, dur, ctx);
+  rampGain(g.bandLevelerGain, band, dur, ctx);
+}
+
+function levelerTarget(want) {
+  if (want.leveler === 'bass') return { wet: 0, bypass: 0, band: 1 };
+  if (want.leveler === 'peaks' || want.leveler === 'bypass' || want.peaks) return { wet: 0, bypass: 1, band: 0 };
+  return { wet: 1, bypass: 0, band: 0 };
+}
+
+function clearLater(slot) {
+  if (!slot) return;
+  for (const id of slot.timers) clearTimeout(id);
+  slot.timers.length = 0;
+}
+
+function later(slot, sec, fn) {
+  const gen = slot.gen;
+  const id = setTimeout(() => { if (slot.gen === gen) fn(); }, Math.max(0, sec * 1000));
+  slot.timers.push(id);
+}
+
+function makeGain(ctx, value) {
+  const n = ctx.createGain();
+  n.gain.value = value;
+  return n;
+}
+
+function dropNode(node) {
+  if (!node) return;
+  try { node.disconnect(); } catch (_) {}
+  try {
+    if (node.port) {
+      node.port.onmessage = null;
+      try { node.port.postMessage({ type: 'park' }); } catch (_) {}
+      try { node.port.close(); } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function syncBassGlobals(_slot) {}
+
+function noteDynFail(g, slot, failFlag, errText) {
+  slot[failFlag] = true;
+  if (g && !g.dynError) g.dynError = errText;
+  if (g && g.meters && !g.meters.error) g.meters.error = errText;
+}
+
+function makeWorklet(g, slot, field, proc, inputs, failFlag, errText) {
+  if (slot[field]) return slot[field];
+  if (typeof g.makeDyn !== 'function') {
+    noteDynFail(g, slot, failFlag, errText);
+    return null;
+  }
+  const node = g.makeDyn(proc, inputs);
+  if (!node) {
+    noteDynFail(g, slot, failFlag, errText);
+    return null;
+  }
+  slot[field] = node;
+  syncBassGlobals(slot);
+  return node;
+}
+
+function levelerDests(g) {
+  const out = [];
+  if (g.autoBalanceComp) out.push(g.autoBalanceComp);
+  if (g.autoBalanceBypassGain) out.push(g.autoBalanceBypassGain);
+  if (g.bandLevelerNode) out.push(g.bandLevelerNode);
+  return out;
+}
+
+function limiterFeeds(g) {
+  const out = [];
+  if (g.masterLimiter) out.push(g.masterLimiter);
+  if (g.lookaheadNode) out.push(g.lookaheadNode);
+  return out;
+}
+
+function setPad(slot, key, fromNode, toNode, samples, ctx) {
+  const have = slot.pad[key];
+  if (!(samples > 0)) {
+    if (have && fromNode && toNode) {
+      try { fromNode.disconnect(have); } catch (_) {}
+      try { have.disconnect(); } catch (_) {}
+      try { fromNode.connect(toNode); } catch (_) {}
+    }
+    slot.pad[key] = null;
+    return;
+  }
+  if (!fromNode || !toNode || !ctx || typeof ctx.createDelay !== 'function') return;
+  if (have) {
+    try { have.delayTime.value = samples / ctx.sampleRate; } catch (_) {}
+    return;
+  }
+  const d = ctx.createDelay(1);
+  d.delayTime.value = samples / ctx.sampleRate;
+  try { fromNode.disconnect(toNode); } catch (_) {}
+  fromNode.connect(d);
+  d.connect(toNode);
+  slot.pad[key] = d;
+}
+
+function ensurePreLim(g, slot) {
+  if (slot.postSpliced) return true;
+  const ctx = g.audioCtx;
+  if (!ctx || !g.volumeGain) return false;
+  slot.preLim = makeGain(ctx, 1);
+  for (const dest of limiterFeeds(g)) slot.preLim.connect(dest);
+  g.volumeGain.connect(slot.preLim);
+  for (const dest of limiterFeeds(g)) { try { g.volumeGain.disconnect(dest); } catch (_) {} }
+  slot.postSpliced = true;
+  return true;
+}
+
+function tearPost(g, slot) {
+  // Reconnect the 1.4.0 limiter feeds only after a splice. Doing it on a fresh default graph
+  // connects volumeGain to nodes it is already wired to, and Chrome throws InvalidAccessError.
+  if (slot.postSpliced && g.volumeGain) {
+    for (const dest of limiterFeeds(g)) { try { g.volumeGain.connect(dest); } catch (_) {} }
+    try { g.volumeGain.disconnect(slot.preLim); } catch (_) {}
+    try { g.volumeGain.disconnect(slot.peaks); } catch (_) {}
+    try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+  }
+  if (slot.preLim && g.masterLimiter) { try { slot.preLim.disconnect(g.masterLimiter); } catch (_) {} }
+  if (slot.preLim && g.lookaheadNode) { try { slot.preLim.disconnect(g.lookaheadNode); } catch (_) {} }
+  if (slot.preLim && slot.truepeak) { try { slot.preLim.disconnect(slot.truepeak); } catch (_) {} }
+  dropNode(slot.peaks); dropNode(slot.truepeak);
+  dropNode(slot.peaksDry); dropNode(slot.peaksWet); dropNode(slot.tpGain); dropNode(slot.preLim);
+  for (const key of ['peaksDry', 'lookahead', 'fast', 'truepeak']) {
+    if (slot.pad[key]) { try { slot.pad[key].disconnect(); } catch (_) {} slot.pad[key] = null; }
+  }
+  slot.peaks = slot.truepeak = slot.peaksDry = slot.peaksWet = slot.tpGain = slot.preLim = null;
+  slot.postSpliced = false;
+  slot.split = false;
+  syncBassGlobals(slot);
+}
+
+function tearRoom(g, slot) {
+  const dests = levelerDests(g);
+  if (slot.roomSpliced && g.highNode) {
+    for (const dest of dests) { try { g.highNode.connect(dest); } catch (_) {} }
+    try { g.highNode.disconnect(slot.roomDry); } catch (_) {}
+    try { g.highNode.disconnect(slot.unmud); } catch (_) {}
+    try { g.highNode.disconnect(slot.centre); } catch (_) {}
+  }
+  if (g.hpfNode && slot.unmud) { try { g.hpfNode.disconnect(slot.unmud); } catch (_) {} }
+  dropNode(slot.unmud); dropNode(slot.centre); dropNode(slot.roomDry); dropNode(slot.roomWet);
+  slot.unmud = slot.centre = slot.roomDry = slot.roomWet = null;
+  slot.roomSpliced = false;
+  syncBassGlobals(slot);
+}
+
+function wireRoomChain(g, slot, mode) {
+  const ctx = g.audioCtx;
+  const needUnmud = mode === 'unmud' || mode === 'both';
+  const needCentre = mode === 'centre' || mode === 'both';
+  if (needUnmud && !makeWorklet(g, slot, 'unmud', 'unmud', 2, 'roomFailed', 'Room could not be loaded; Room stays off.')) return false;
+  if (needCentre && !makeWorklet(g, slot, 'centre', 'centre-bass', 1, 'roomFailed', 'Room could not be loaded; Room stays off.')) return false;
+  if (!slot.roomWet) slot.roomWet = makeGain(ctx, 0);
+  try { if (slot.unmud) slot.unmud.disconnect(); } catch (_) {}
+  try { if (slot.centre) slot.centre.disconnect(); } catch (_) {}
+  try { if (g.highNode) g.highNode.disconnect(slot.unmud); } catch (_) {}
+  try { if (g.highNode) g.highNode.disconnect(slot.centre); } catch (_) {}
+  let tail = g.highNode;
+  if (needUnmud) {
+    g.highNode.connect(slot.unmud);
+    if (g.hpfNode) {
+      try { g.hpfNode.disconnect(slot.unmud); } catch (_) {}
+      g.hpfNode.connect(slot.unmud, 0, 1);
+    }
+    tail = slot.unmud;
+  } else if (slot.unmud) {
+    dropNode(slot.unmud); slot.unmud = null;
+  }
+  if (needCentre) {
+    tail.connect(slot.centre);
+    tail = slot.centre;
+  } else if (slot.centre) {
+    dropNode(slot.centre); slot.centre = null;
+  }
+  try { slot.roomWet.disconnect(); } catch (_) {}
+  tail.connect(slot.roomWet);
+  for (const dest of levelerDests(g)) slot.roomWet.connect(dest);
+  syncBassGlobals(slot);
+  return true;
+}
+
+function spliceRoomDry(g, slot, ctx, gain) {
+  if (!slot.roomDry) slot.roomDry = makeGain(ctx, gain);
+  else slot.roomDry.gain.value = gain;
+  const dests = levelerDests(g);
+  for (const dest of dests) { try { slot.roomDry.connect(dest); } catch (_) {} }
+  if (!slot.roomSpliced && g.highNode) {
+    g.highNode.connect(slot.roomDry);
+    for (const dest of dests) { try { g.highNode.disconnect(dest); } catch (_) {} }
+    slot.roomSpliced = true;
+  } else if (g.highNode) {
+    try { g.highNode.connect(slot.roomDry); } catch (_) {}
+  }
+}
+
+function ensurePeaksSplit(g, slot, ctx) {
+  if (!makeWorklet(g, slot, 'peaks', 'bass-peaks', 1, 'peaksFailed', 'Bass peaks could not be loaded; Full band is in use.')) return false;
+  if (!ensurePreLim(g, slot)) return false;
+  if (!slot.peaksWet) slot.peaksWet = makeGain(ctx, 0);
+  if (!slot.peaksDry) slot.peaksDry = makeGain(ctx, heldGain(slot.peaksDry && slot.peaksDry.gain, ctx.currentTime) || 1);
+  if (slot.split) return true;
+  const vg = g.volumeGain;
+  try { vg.disconnect(slot.preLim); } catch (_) {}
+  vg.connect(slot.peaksDry);
+  if (slot.pad.peaksDry) slot.peaksDry.connect(slot.pad.peaksDry);
+  else slot.peaksDry.connect(slot.preLim);
+  vg.connect(slot.peaks);
+  slot.peaks.connect(slot.peaksWet);
+  slot.peaksWet.connect(slot.preLim);
+  slot.split = true;
+  return true;
+}
+
+function ensureTruepeak(g, slot, ctx) {
+  if (!makeWorklet(g, slot, 'truepeak', 'true-peak', 1, 'tpFailed', 'True peak could not be loaded; the previous limiter stays in use.')) return false;
+  if (!ensurePreLim(g, slot)) return false;
+  if (!slot.tpGain) {
+    slot.tpGain = makeGain(ctx, 0);
+    slot.preLim.connect(slot.truepeak);
+    slot.truepeak.connect(slot.tpGain);
+    if (g.limiterOut) slot.tpGain.connect(g.limiterOut);
+  }
+  syncBassGlobals(slot);
+  return true;
+}
+
+function limDelay(kind, fs) {
+  if (kind === 'fast') return Math.round(0.006 * fs);
+  if (kind === 'lookahead') return Math.round(0.005 * fs) + 1;
+  if (kind === 'truepeak') return Math.ceil(0.005 * fs) + 33;
+  return 0;
+}
+
+function levelerDelay(kind, fs) {
+  return (kind === 'full' || kind === 'slow') ? Math.round(0.006 * fs) : 0;
+}
+
+function commitBassRoom(g, dynamics, params) {
+  if (!g || !g.wired || !g._br) return;
+  const slot = g._br;
+  const want = bassWant(g, slot, dynamics, params);
+  const key = wantKey(want);
+  if (slot.key === key) return;
+  slot.key = key;
+  slot.gen++;
+  clearLater(slot);
+  if (immediate || !g.live) applyBassSettled(g, slot, want);
+  else runBassLive(g, slot, want);
+}
+
+function applyBassSettled(g, slot, want) {
+  const ctx = g.audioCtx;
+  rampLeveler(g, levelerTarget(want), 0, ctx);
+  setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, 0, ctx);
+  if (want.room === 'off') tearRoom(g, slot);
+  else {
+    spliceRoomDry(g, slot, ctx, 0);
+    if (!wireRoomChain(g, slot, want.room)) {
+      tearRoom(g, slot);
+      want = { ...want, room: 'off' };
+    } else {
+      rampGain(slot.roomWet, 1, 0, ctx);
+      try { g.highNode.disconnect(slot.roomDry); } catch (_) {}
+      try { slot.roomDry.disconnect(); } catch (_) {}
+    }
+  }
+  if (!want.peaks && !want.truepeak) tearPost(g, slot);
+  else if (!buildPostSettled(g, slot, want)) {
+    tearPost(g, slot);
+    want = {
+      ...want,
+      peaks: false,
+      truepeak: false,
+      limiter: g.lookaheadNode ? 'lookahead' : 'fast',
+      leveler: want.compOff ? 'bypass' : 'full'
+    };
+  }
+  rampLeveler(g, levelerTarget(want), 0, ctx);
+  rampGain(g.limiterFastGain, want.limiter === 'fast' ? 1 : 0, 0, ctx);
+  rampGain(g.lookaheadGain, want.limiter === 'lookahead' ? 1 : 0, 0, ctx);
+  rampGain(slot.tpGain, want.truepeak ? 1 : 0, 0, ctx);
+  slot.appliedRoom = want.room;
+  slot.appliedPeaks = !!want.peaks;
+  slot.appliedLimiter = want.truepeak ? 'truepeak' : want.limiter;
+  slot.appliedLeveler = want.leveler;
+  slot.phase = 'idle';
+  slot.key = wantKey(want);
+  syncBassGlobals(slot);
+}
+
+function buildPostSettled(g, slot, want) {
+  const ctx = g.audioCtx;
+  if (want.truepeak && !ensureTruepeak(g, slot, ctx)) return false;
+  if (want.peaks) {
+    if (!ensurePeaksSplit(g, slot, ctx)) return false;
+    rampGain(slot.peaksWet, 1, 0, ctx);
+    rampGain(slot.peaksDry, 0, 0, ctx);
+    setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx);
+    try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+    try { slot.peaksDry.disconnect(); } catch (_) {}
+  } else if (slot.split) {
+    try { g.volumeGain.disconnect(slot.peaks); } catch (_) {}
+    try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+    dropNode(slot.peaks); dropNode(slot.peaksDry); dropNode(slot.peaksWet);
+    slot.peaks = slot.peaksDry = slot.peaksWet = null;
+    slot.split = false;
+    try { g.volumeGain.connect(slot.preLim); } catch (_) {}
+    setPad(slot, 'peaksDry', null, null, 0, ctx);
+  } else if (!ensurePreLim(g, slot)) return false;
+  if (!want.truepeak) {
+    setPad(slot, 'truepeak', slot.tpGain, g.limiterOut, 0, ctx);
+    if (slot.preLim && slot.truepeak) { try { slot.preLim.disconnect(slot.truepeak); } catch (_) {} }
+    dropNode(slot.truepeak); dropNode(slot.tpGain);
+    slot.truepeak = slot.tpGain = null;
+  }
+  syncBassGlobals(slot);
+  return true;
+}
+
+function runBassLive(g, slot, want) {
+  const ctx = g.audioCtx;
+  // A newer request cancelled the previous timers (commit bumps gen). Restart from the topology
+  // we actually have, not only from the last applied label: a cancelled enter has already spliced.
+  slot.phase = 'run';
+  const pending = [];
+  const roomOn = want.room !== 'off';
+  const roomLive = slot.appliedRoom !== 'off' || !!slot.roomSpliced;
+  if (slot.appliedRoom !== want.room || roomLive !== roomOn) pending.push((done) => liveRoom(g, slot, want, ctx, done));
+  if (slot.appliedPeaks !== !!want.peaks || !!slot.split !== !!want.peaks) pending.push((done) => livePeaks(g, slot, want, ctx, done));
+  if ((slot.appliedLimiter === 'truepeak') !== !!want.truepeak || !!slot.truepeak !== !!want.truepeak) pending.push((done) => liveTruepeak(g, slot, want, ctx, done));
+  if (!pending.length) { finishBass(g, slot, want, ctx); return; }
+  let left = pending.length;
+  for (const start of pending) start(() => { if (--left === 0) finishBass(g, slot, want, ctx); });
+}
+
+function retargetBass(g, slot, want, ctx) {
+  if (slot.appliedPeaks !== want.peaks || want.peaks) rampLeveler(g, levelerTarget(want), BASS_FADE, ctx);
+  if (slot.roomDry && slot.roomWet) {
+    rampGain(slot.roomDry, want.room === 'off' ? 1 : 0, BASS_FADE, ctx);
+    rampGain(slot.roomWet, want.room === 'off' ? 0 : 1, BASS_FADE, ctx);
+  }
+  if (slot.peaksDry && slot.peaksWet) {
+    rampGain(slot.peaksDry, want.peaks ? 0 : 1, BASS_FADE, ctx);
+    rampGain(slot.peaksWet, want.peaks ? 1 : 0, BASS_FADE, ctx);
+  }
+  rampGain(g.limiterFastGain, want.limiter === 'fast' ? 1 : 0, BASS_FADE, ctx);
+  rampGain(g.lookaheadGain, want.limiter === 'lookahead' ? 1 : 0, BASS_FADE, ctx);
+  rampGain(slot.tpGain, want.truepeak ? 1 : 0, BASS_FADE, ctx);
+}
+
+function finishBass(g, slot, want, ctx) {
+  const now = ctx ? ctx.currentTime : 0;
+  const near = (node, v) => !node || Math.abs(heldGain(node.gain, now) - v) < 0.02;
+  if (slot.roomDry && slot.roomWet) {
+    if (!near(slot.roomDry, want.room === 'off' ? 1 : 0) || !near(slot.roomWet, want.room === 'off' ? 0 : 1)) {
+      later(slot, 0.02, () => finishBass(g, slot, want, ctx));
+      return;
+    }
+  }
+  if (slot.split && slot.peaksDry && slot.peaksWet) {
+    if (!near(slot.peaksDry, want.peaks ? 0 : 1) || !near(slot.peaksWet, want.peaks ? 1 : 0)) {
+      later(slot, 0.02, () => finishBass(g, slot, want, ctx));
+      return;
+    }
+  }
+  if ((g.limiterFastGain && !near(g.limiterFastGain, want.limiter === 'fast' ? 1 : 0))
+    || (g.lookaheadGain && !near(g.lookaheadGain, want.limiter === 'lookahead' ? 1 : 0))
+    || (slot.tpGain && !near(slot.tpGain, want.truepeak ? 1 : 0))) {
+    later(slot, 0.02, () => finishBass(g, slot, want, ctx));
+    return;
+  }
+  if (want.room === 'off') {
+    if (!slot.roomWet || near(slot.roomWet, 0)) tearRoom(g, slot);
+  } else if (slot.roomDry && near(slot.roomDry, 0)) {
+    try { g.highNode.disconnect(slot.roomDry); } catch (_) {}
+    try { slot.roomDry.disconnect(); } catch (_) {}
+  }
+  if (!want.peaks && slot.split && (!slot.peaksWet || near(slot.peaksWet, 0))) {
+    if (slot.pad.peaksDry && slot.peaksDry && !near(slot.peaksDry, 0)) {
+      dipRemove(slot, ctx, slot.peaksDry, () => setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx), () => finishBass(g, slot, want, ctx));
+      return;
+    }
+    setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx);
+    if (!want.truepeak) tearPost(g, slot);
+    else {
+      try { g.volumeGain.disconnect(slot.peaks); } catch (_) {}
+      try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+      dropNode(slot.peaks); dropNode(slot.peaksDry); dropNode(slot.peaksWet);
+      slot.peaks = slot.peaksDry = slot.peaksWet = null;
+      slot.split = false;
+      try { g.volumeGain.connect(slot.preLim); } catch (_) {}
+    }
+  }
+  if (want.peaks && slot.peaksDry && near(slot.peaksDry, 0)) {
+    setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx);
+    try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+    try { slot.peaksDry.disconnect(); } catch (_) {}
+  }
+  if (slot.pad.bypass && near(g.autoBalanceBypassGain, 0)) setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, 0, ctx);
+  else if (slot.pad.bypass && near(g.autoBalanceBypassGain, 1) && !(want.leveler === 'full' || want.leveler === 'slow')) {
+    dipRemove(slot, ctx, g.autoBalanceBypassGain, () => setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, 0, ctx), () => finishBass(g, slot, want, ctx));
+    return;
+  }
+  for (const key of ['fast', 'lookahead', 'truepeak']) {
+    if (!slot.pad[key]) continue;
+    const node = key === 'fast' ? g.limiterFastGain : key === 'lookahead' ? g.lookaheadGain : slot.tpGain;
+    const to = key === 'fast' ? g.limiterOut : key === 'lookahead' ? g.limiterOut : g.limiterOut;
+    if (near(node, 0)) setPad(slot, key, node, to, 0, ctx);
+  }
+  if (!want.truepeak && slot.truepeak && near(slot.tpGain, 0)) {
+    setPad(slot, 'truepeak', slot.tpGain, g.limiterOut, 0, ctx);
+    if (slot.preLim) { try { slot.preLim.disconnect(slot.truepeak); } catch (_) {} }
+    dropNode(slot.truepeak); dropNode(slot.tpGain);
+    slot.truepeak = slot.tpGain = null;
+    if (!want.peaks) tearPost(g, slot);
+  }
+  if (want.peaks && !slot.peaks) want = { ...want, peaks: false, leveler: want.compOff ? 'bypass' : 'full' };
+  if (want.truepeak && !slot.truepeak) want = { ...want, truepeak: false, limiter: g.lookaheadNode ? 'lookahead' : 'fast' };
+  if (want.room !== 'off' && !slot.unmud && !slot.centre) want = { ...want, room: 'off' };
+  rampLeveler(g, levelerTarget(want), 0, ctx);
+  rampGain(g.limiterFastGain, want.limiter === 'fast' ? 1 : 0, 0, ctx);
+  rampGain(g.lookaheadGain, want.limiter === 'lookahead' ? 1 : 0, 0, ctx);
+  rampGain(slot.tpGain, want.truepeak ? 1 : 0, 0, ctx);
+  slot.appliedRoom = want.room;
+  slot.appliedPeaks = !!want.peaks;
+  slot.appliedLimiter = want.truepeak ? 'truepeak' : want.limiter;
+  slot.appliedLeveler = want.leveler;
+  slot.phase = 'idle';
+  slot.key = wantKey(want);
+  syncBassGlobals(slot);
+}
+
+function dipRemove(slot, ctx, node, atZero, after) {
+  rampGain(node, 0, BASS_DIP_DOWN, ctx);
+  later(slot, BASS_DIP_DOWN + 0.004, () => {
+    atZero();
+    rampGain(node, 1, BASS_DIP_UP, ctx);
+    later(slot, BASS_DIP_UP + 0.004, after);
+  });
+}
+
+function liveRoom(g, slot, want, ctx, done) {
+  if (want.room !== 'off' && slot.appliedRoom !== 'off' && slot.appliedRoom !== want.room) {
+    spliceRoomDry(g, slot, ctx, 0);
+    rampGain(slot.roomDry, 1, BASS_FADE, ctx);
+    rampGain(slot.roomWet, 0, BASS_FADE, ctx);
+    later(slot, BASS_FADE + 0.004, () => {
+      if (!wireRoomChain(g, slot, want.room)) { tearRoom(g, slot); done(); return; }
+      rampGain(slot.roomDry, 0, BASS_FADE, ctx);
+      rampGain(slot.roomWet, 1, BASS_FADE, ctx);
+      later(slot, BASS_FADE + 0.004, () => {
+        try { g.highNode.disconnect(slot.roomDry); } catch (_) {}
+        slot.appliedRoom = want.room;
+        done();
+      });
+    });
+    return;
+  }
+  if (want.room === 'off') {
+    spliceRoomDry(g, slot, ctx, 0);
+    rampGain(slot.roomDry, 1, BASS_FADE, ctx);
+    rampGain(slot.roomWet, 0, BASS_FADE, ctx);
+    later(slot, BASS_FADE + 0.004, () => { tearRoom(g, slot); slot.appliedRoom = 'off'; done(); });
+    return;
+  }
+  spliceRoomDry(g, slot, ctx, 1);
+  if (!wireRoomChain(g, slot, want.room)) { tearRoom(g, slot); slot.appliedRoom = 'off'; done(); return; }
+  rampGain(slot.roomDry, 0, BASS_FADE, ctx);
+  rampGain(slot.roomWet, 1, BASS_FADE, ctx);
+  later(slot, BASS_FADE + 0.004, () => {
+    try { g.highNode.disconnect(slot.roomDry); } catch (_) {}
+    try { slot.roomDry.disconnect(); } catch (_) {}
+    slot.appliedRoom = want.room;
+    done();
+  });
+}
+
+function livePeaks(g, slot, want, ctx, done) {
+  const fs = ctx.sampleRate || 48000;
+  const N = Math.round(0.005 * fs) + 1;
+  if (want.peaks) {
+    if (!ensurePeaksSplit(g, slot, ctx)) { slot.appliedPeaks = false; done(); return; }
+    const fromN = levelerDelay(slot.appliedLeveler, fs);
+    const arm = () => {
+      if (fromN > 0) setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, fromN, ctx);
+      rampLeveler(g, levelerTarget(want), BASS_FADE, ctx);
+      rampGain(slot.peaksDry, 0, BASS_FADE, ctx);
+      rampGain(slot.peaksWet, 1, BASS_FADE, ctx);
+      later(slot, BASS_FADE + 0.004, () => {
+        setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx);
+        try { g.volumeGain.disconnect(slot.peaksDry); } catch (_) {}
+        try { slot.peaksDry.disconnect(); } catch (_) {}
+        if (slot.pad.bypass) {
+          dipRemove(slot, ctx, g.autoBalanceBypassGain, () => setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, 0, ctx), () => {
+            slot.appliedPeaks = true; slot.appliedLeveler = 'peaks'; done();
+          });
+        } else {
+          slot.appliedPeaks = true; slot.appliedLeveler = 'peaks'; done();
+        }
+      });
+    };
+    // The dry post-master path is audible and shorter than the catch. Dip, then pad, then crossfade.
+    rampGain(slot.peaksDry, 0, BASS_DIP_DOWN, ctx);
+    later(slot, BASS_DIP_DOWN + 0.004, () => {
+      setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, N, ctx);
+      rampGain(slot.peaksDry, 1, BASS_DIP_UP, ctx);
+      later(slot, BASS_DIP_UP + 0.004, arm);
+    });
+    return;
+  }
+  if (!slot.split) { slot.appliedPeaks = false; slot.appliedLeveler = want.leveler; rampLeveler(g, levelerTarget(want), BASS_FADE, ctx); done(); return; }
+  if (!slot.peaksDry) slot.peaksDry = makeGain(ctx, 0);
+  try { g.volumeGain.connect(slot.peaksDry); } catch (_) {}
+  setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, N, ctx);
+  const toN = levelerDelay(want.leveler, fs);
+  const cross = () => {
+    rampGain(slot.peaksWet, 0, BASS_FADE, ctx);
+    rampGain(slot.peaksDry, 1, BASS_FADE, ctx);
+    rampLeveler(g, levelerTarget(want), BASS_FADE, ctx);
+    later(slot, BASS_FADE + 0.004, () => {
+      dipRemove(slot, ctx, slot.peaksDry, () => setPad(slot, 'peaksDry', slot.peaksDry, slot.preLim, 0, ctx), () => {
+        slot.appliedPeaks = false;
+        slot.appliedLeveler = want.leveler;
+        done();
+      });
+    });
+  };
+  if (toN > 0) {
+    dipRemove(slot, ctx, g.autoBalanceBypassGain, () => setPad(slot, 'bypass', g.autoBalanceBypassGain, g.levelerOut, toN, ctx), cross);
+  } else cross();
+}
+
+function limiterGain(g, slot, kind) {
+  if (kind === 'fast') return g.limiterFastGain;
+  if (kind === 'lookahead') return g.lookaheadGain;
+  return slot.tpGain;
+}
+
+function liveTruepeak(g, slot, want, ctx, done) {
+  const fs = ctx.sampleRate || 48000;
+  const from = slot.appliedLimiter || 'fast';
+  const to = want.truepeak ? 'truepeak' : want.limiter;
+  if (to === 'truepeak' && !ensureTruepeak(g, slot, ctx)) { done(); return; }
+  const fromN = limDelay(from, fs);
+  const toN = limDelay(to, fs);
+  const fromNode = limiterGain(g, slot, from);
+  const toNode = limiterGain(g, slot, to);
+  const padKey = to === 'truepeak' ? 'truepeak' : to === 'lookahead' ? 'lookahead' : 'fast';
+  const fromKey = from === 'truepeak' ? 'truepeak' : from === 'lookahead' ? 'lookahead' : 'fast';
+  const dest = g.limiterOut;
+  const cross = () => {
+    rampGain(fromNode, 0, BASS_FADE, ctx);
+    rampGain(toNode, 1, BASS_FADE, ctx);
+    later(slot, BASS_FADE + 0.004, () => {
+      if (slot.pad[fromKey]) setPad(slot, fromKey, fromNode, dest, 0, ctx);
+      if (slot.pad[padKey]) {
+        dipRemove(slot, ctx, toNode, () => setPad(slot, padKey, toNode, dest, 0, ctx), () => {
+          slot.appliedLimiter = to; done();
+        });
+      } else {
+        slot.appliedLimiter = to; done();
+      }
+    });
+  };
+  if (toN < fromN) {
+    setPad(slot, padKey, toNode, dest, fromN - toN, ctx);
+    cross();
+  } else if (fromN < toN) {
+    dipRemove(slot, ctx, fromNode, () => setPad(slot, fromKey, fromNode, dest, toN - fromN, ctx), () => {
+      rampGain(fromNode, 1, BASS_DIP_UP, ctx);
+      later(slot, BASS_DIP_UP + 0.004, cross);
+    });
+  } else cross();
 }
 
 // Live changes glide like the Tidal extension's (offscreen.js): 30 ms for EQ values, 20 ms for routing switches.
@@ -633,21 +1311,38 @@ function applyRouting(graph, params, dynamics) {
   const dyn = normaliseDynamics(dynamics);
   const compOff = params.autoBalance === false;
   const bypass = params.bypass === true;
-  const useBand = !compOff && dyn.leveler === 'bass' && !!graph.bandLevelerNode;
+  const slot = graph && graph._br;
+  const want = slot ? bassWant(graph, slot, dyn, params) : null;
+  const ownLeveler = !!(want && graph.live && (want.peaks || slot.appliedPeaks));
+  const ownLimiter = !!(want && graph.live && (want.truepeak || slot.appliedLimiter === 'truepeak'));
+  const useBand = !compOff && !(want && want.peaks) && dyn.leveler === 'bass' && !!graph.bandLevelerNode;
   const shifting = !!graph.pitchNode && Math.abs(Number(params.semitones) || 0) >= 0.05;
   setAudioParam(graph.dspPathGain && graph.dspPathGain.gain, bypass ? 0 : 1, graph);
   setAudioParam(graph.directPassThroughGain && graph.directPassThroughGain.gain, bypass ? 1 : 0, graph);
-  setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, !compOff && !useBand ? 1 : 0, graph);
-  setAudioParam(graph.autoBalanceBypassGain && graph.autoBalanceBypassGain.gain, compOff ? 1 : 0, graph);
-  setAudioParam(graph.bandLevelerGain && graph.bandLevelerGain.gain, useBand ? 1 : 0, graph);
+  if (!ownLeveler) {
+    if (want && want.peaks && !compOff) {
+      setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, 0, graph);
+      setAudioParam(graph.autoBalanceBypassGain && graph.autoBalanceBypassGain.gain, 1, graph);
+      setAudioParam(graph.bandLevelerGain && graph.bandLevelerGain.gain, 0, graph);
+    } else {
+      setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, !compOff && !useBand ? 1 : 0, graph);
+      setAudioParam(graph.autoBalanceBypassGain && graph.autoBalanceBypassGain.gain, compOff ? 1 : 0, graph);
+      setAudioParam(graph.bandLevelerGain && graph.bandLevelerGain.gain, useBand ? 1 : 0, graph);
+    }
+  }
   setAudioParam(graph.matchWetGain && graph.matchWetGain.gain, dyn.match && graph.matchNode ? 1 : 0, graph);
   setAudioParam(graph.matchDryGain && graph.matchDryGain.gain, dyn.match && graph.matchNode ? 0 : 1, graph);
-  setAudioParam(graph.lookaheadGain && graph.lookaheadGain.gain, dyn.limiter === 'lookahead' && graph.lookaheadNode ? 1 : 0, graph);
-  setAudioParam(graph.limiterFastGain && graph.limiterFastGain.gain, dyn.limiter === 'lookahead' && graph.lookaheadNode ? 0 : 1, graph);
+  if (!ownLimiter) {
+    const truepeak = !!(want && want.truepeak);
+    const lookahead = !truepeak && (want ? want.limiter : dyn.limiter) === 'lookahead' && !!graph.lookaheadNode;
+    setAudioParam(graph.lookaheadGain && graph.lookaheadGain.gain, lookahead ? 1 : 0, graph);
+    setAudioParam(graph.limiterFastGain && graph.limiterFastGain.gain, !truepeak && !lookahead ? 1 : 0, graph);
+  }
   setAudioParam(graph.ceilingWarmGain && graph.ceilingWarmGain.gain, dyn.ceiling === 'warm' ? 1 : 0, graph);
   setAudioParam(graph.ceilingCleanGain && graph.ceilingCleanGain.gain, dyn.ceiling === 'warm' ? 0 : 1, graph);
   setAudioParam(graph.pitchWetGain && graph.pitchWetGain.gain, shifting ? 1 : 0, graph);
   setAudioParam(graph.pitchDryGain && graph.pitchDryGain.gain, shifting ? 0 : 1, graph);
+  if (slot) commitBassRoom(graph, dyn, params);
 }
 
 export function applyPresetToGraph(graph, params, dynamics) {
@@ -859,20 +1554,38 @@ if (page) {
       if (grouped) presetSelect.appendChild(group);
     }
     presetSelect.value = selected;
-    const startupDynamics = { 'dyn-leveler': dynamics.leveler, 'dyn-limiter': dynamics.limiter, 'dyn-ceiling': dynamics.ceiling };
+    const startupDynamics = { 'dyn-leveler': dynamics.leveler, 'dyn-limiter': dynamics.limiter, 'dyn-ceiling': dynamics.ceiling, 'dyn-room': dynamics.room || 'off' };
     for (const [id, value] of Object.entries(startupDynamics)) {
       const el = page.getElementById(id);
       if (el) el.value = value;
     }
     const matchEl = page.getElementById('dyn-match');
     if (matchEl) matchEl.checked = dynamics.match;
+    syncDynTitles();
+  }
+
+  const MODE_TITLES = {
+    peaks: 'Softens the tallest bass hits. Other sounds can still dip. Adds about 5 ms of delay and lowers overall level by 8 dB.',
+    truepeak: 'Catches peaks between audio samples. Adds about 6 ms of delay.',
+    unmud: 'Reduces thick, boomy sound when bass is loud. Can also thin low voices.',
+    centre: 'Makes very wide bass more centred. Some film effects may sound narrower.',
+    both: 'Unmud and Centre bass are on together.',
+    off: 'Room: optional. It does not level the music.'
+  };
+  function syncDynTitles() {
+    const leveler = page.getElementById('dyn-leveler');
+    const limiter = page.getElementById('dyn-limiter');
+    const room = page.getElementById('dyn-room');
+    if (leveler) leveler.title = MODE_TITLES[leveler.value] || 'Auto-balancing leveler.';
+    if (limiter) limiter.title = MODE_TITLES[limiter.value] || 'Safety limiter.';
+    if (room) room.title = MODE_TITLES[room.value] || MODE_TITLES.off;
   }
 
   // ---- Follow Chrome: the Tidal extension's movie-sound-link.js posts its saved EQ to this page ----
   // One source of truth: while following, the sound comes only from Chrome's current settings (follow.chrome),
   // never from the menu, which just shows them. Unticking keeps the sound until you pick something.
   const win = typeof window !== 'undefined' && window.addEventListener ? window : null;
-  const DYN_IDS = ['dyn-leveler', 'dyn-limiter', 'dyn-ceiling', 'dyn-match'];
+  const DYN_IDS = ['dyn-leveler', 'dyn-limiter', 'dyn-ceiling', 'dyn-match', 'dyn-room'];
   const follow = { on: !!(followToggle && followToggle.checked), chrome: null, heard: false, lost: false, waitedOut: false, rejected: null };
   const following = () => follow.on && !!follow.chrome;
 
@@ -1033,11 +1746,13 @@ if (page) {
     const match = page.getElementById('dyn-match');
     const limiter = page.getElementById('dyn-limiter');
     const ceiling = page.getElementById('dyn-ceiling');
+    const room = page.getElementById('dyn-room');
     return normaliseDynamics({
       leveler: leveler ? leveler.value : 'full',
       match: !!(match && match.checked),
       limiter: limiter ? limiter.value : 'fast',
-      ceiling: ceiling ? ceiling.value : 'clean'
+      ceiling: ceiling ? ceiling.value : 'clean',
+      room: room ? room.value : 'off'
     });
   }
 
@@ -1242,8 +1957,12 @@ if (page) {
   function currentReductions() {
     const g = state.graph;
     return {
-      leveler: state.dynamics.leveler === 'bass' ? state.meters.band : Math.max(0, -(g.autoBalanceComp ? g.autoBalanceComp.reduction : 0)),
-      limiter: state.dynamics.limiter === 'lookahead' ? state.meters.lookahead : Math.max(0, -(g.masterLimiter ? g.masterLimiter.reduction : 0))
+      leveler: state.dynamics.leveler === 'bass' ? state.meters.band
+        : state.dynamics.leveler === 'peaks' ? (state.meters.peaks || 0)
+        : Math.max(0, -(g.autoBalanceComp ? g.autoBalanceComp.reduction : 0)),
+      limiter: state.dynamics.limiter === 'lookahead' ? state.meters.lookahead
+        : state.dynamics.limiter === 'truepeak' ? (state.meters.truepeak || 0)
+        : Math.max(0, -(g.masterLimiter ? g.masterLimiter.reduction : 0))
     };
   }
   if (typeof setInterval === 'function') setInterval(() => {
@@ -1299,14 +2018,23 @@ if (page) {
       draw(outBins, '#00e5ff');
       const leveler = state.dynamics.leveler === 'bass'
         ? state.meters.band
+        : state.dynamics.leveler === 'peaks' ? (state.meters.peaks || 0)
         : Math.max(0, -(state.graph.autoBalanceComp ? state.graph.autoBalanceComp.reduction : 0));
       const limiter = state.dynamics.limiter === 'lookahead'
         ? state.meters.lookahead
+        : state.dynamics.limiter === 'truepeak' ? (state.meters.truepeak || 0)
         : Math.max(0, -(state.graph.masterLimiter ? state.graph.masterLimiter.reduction : 0));
       if (levelerEl) levelerEl.textContent = leveler.toFixed(1) + ' dB';
       if (matchEl) matchEl.textContent = state.meters.trim.toFixed(1) + ' dB';
       if (limiterEl) limiterEl.textContent = limiter.toFixed(1) + ' dB';
       if (ceilingEl) ceilingEl.textContent = state.dynamics.ceiling;
+      const roomEl = page.getElementById('meter-room');
+      if (roomEl) {
+        const mode = state.dynamics.room;
+        if (mode === 'centre') roomEl.textContent = '—';
+        else if (mode === 'unmud' || mode === 'both') roomEl.textContent = (state.meters.unmud ? '-' + Math.abs(state.meters.unmud).toFixed(1) : '0.0') + ' dB';
+        else roomEl.textContent = 'off';
+      }
       const read = latencyReadout(state.ctx);
       if (latencyEl) {
         const ahead = state.dynamics && state.dynamics.limiter === 'lookahead';
@@ -1349,10 +2077,11 @@ if (page) {
   function onDynamicsChange() {
     stopFollowingForManualPick();
     state.dynamics = readDynamics();
+    syncDynTitles();
     if (state.running && state.graph) applyDynamicsToGraph(state.graph, state.dynamics, state.params);
   }
   if (presetSelect) presetSelect.addEventListener('change', onPresetChange);
-  for (const id of ['dyn-leveler', 'dyn-limiter', 'dyn-ceiling', 'dyn-match']) {
+  for (const id of ['dyn-leveler', 'dyn-limiter', 'dyn-ceiling', 'dyn-match', 'dyn-room']) {
     const control = page.getElementById(id);
     if (control) control.addEventListener('change', onDynamicsChange);
   }
