@@ -49,16 +49,16 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
   const worklets = [];
   const param = (name) => ({
     name, value: 0,
-    setTargetAtTime(v, t, tau) { ramps.push({ name: this.name, v, tau }); this.value = v; }
-    setValueAtTime(v) { this.value = v; }
-    linearRampToValueAtTime(v) { this._linear = (this._linear || 0) + 1; this._linearTo = v; }
+    setTargetAtTime(v, t, tau) { ramps.push({ name: this.name, v, tau }); this.value = v; },
+    setValueAtTime(v) { this.value = v; },
+    linearRampToValueAtTime(v) { this._linear = (this._linear || 0) + 1; this._linearTo = v; },
     cancelScheduledValues() {}
   });
   let n = 0;
   const node = () => {
     const id = 'n' + (n++);
     return {
-      gain: param(id + '.gain'), frequency: param(id + '.frequency'), Q: param(id + '.Q'),
+      gain: param(id + '.gain'), delayTime: param(id + '.delayTime'), frequency: param(id + '.frequency'), Q: param(id + '.Q'),
       threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 },
       connect() {}, disconnect() {}, port: {}, parameters: new Map([['semitones', { value: 0 }]])
     };
@@ -236,7 +236,7 @@ test('1.1.1: the doubled ranges (extension 1.5.8) are followed to their exact en
   }
 });
 
-test('Sol B3: live changes glide (30 ms EQ, 20 ms routing); setup is immediate', async () => {
+test('Sol B3: live changes glide (30 ms EQ, aligned routing); setup is immediate', async () => {
   const page = makePage();
   page.deliver(settings());
   await page.start();
@@ -245,7 +245,8 @@ test('Sol B3: live changes glide (30 ms EQ, 20 ms routing); setup is immediate',
   const bassRamp = page.ramps.find((r) => r.name === page.graph().bassNode.gain.name);
   assert.ok(bassRamp && bassRamp.v === 5 && bassRamp.tau === 0.03, 'bass did not glide');
   const route = page.ramps.find((r) => r.name === page.graph().autoBalanceWetGain.gain.name);
-  assert.ok(route && route.tau === 0.02, 'routing did not glide');
+  const dip = page.graph().autoBalanceBypassGain.gain._brFade;
+  assert.ok((route && route.tau === 0.02) || (dip && dip.from === 1 && dip.to === 0 && dip.dur === 0.01), 'routing must glide, including the D-09 aligned transition dip');
   const count = page.ramps.length;
   page.deliver(settings({ currentParams: params({ bass: 5, gain: 2.5, autoBalance: true }) }));
   assert.equal(page.ramps.length, count, 'an unchanged message touched the graph');
@@ -419,6 +420,35 @@ test('the real movie-sound-link.js feeds the bridge (skips without the Tidal ext
   for (const fn of changeListeners) fn({ currentParams: { newValue: stored.currentParams } }, 'local');
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(page.state().params.bass, 8, 'a change in the extension did not arrive');
+});
+
+test('D-09: new choices follow, lock Room, survive manual snapshots and reject unknown values', async () => {
+  const page=makePage();
+  const dyn={leveler:'peaks',limiter:'truepeak',ceiling:'warm',match:true,room:'both'};
+  const eq=params({autoBalance:true});
+  page.deliver(settings({currentParams:eq,dynamics:dyn,currentPreset:'New',presets:{New:{...eq,dynamics:dyn},Old:{...eq,dynamics:{leveler:'bass',limiter:'lookahead',ceiling:'clean',match:false}},Legacy:eq}}));
+  assert.equal(page.state().dynamics.room,'both');
+  assert.equal(page.audit.follow().chrome.modified,false,'matching saved switches appear modified');
+  assert.equal(page.element('dyn-room').disabled,true);
+  await page.start();assert.equal(page.graph()._br.appliedRoom,'both');assert.equal(page.graph()._br.appliedLimiter,'truepeak');assert.equal(page.graph()._br.appliedPeaks,true);
+  page.deliver(settings({currentParams:eq,dynamics:{...dyn,room:'centre'},currentPreset:'New',presets:{New:{...eq,dynamics:dyn},Old:{...eq,dynamics:{leveler:'bass',limiter:'lookahead',ceiling:'clean',match:false}},Legacy:eq}}));
+  assert.equal(page.audit.follow().chrome.modified,true,'Room-only change is not Modified');
+  const before=JSON.stringify(page.state().dynamics);
+  for(const bad of [{...dyn,room:'headroom'},{...dyn,limiter:'unknown'},{...dyn,leveler:'headroom'}]){
+    page.deliver(settings({currentParams:eq,dynamics:bad}));assert.equal(JSON.stringify(page.state().dynamics),before);assert.match(page.status(),/can’t use/);
+  }
+  page.pick('preset','Old');assert.equal(page.state().dynamics.room,'off');assert.equal(page.state().dynamics.leveler,'bass');
+  page.pick('preset','New');assert.equal(page.state().dynamics.room,'both');assert.equal(page.state().dynamics.leveler,'peaks');
+  page.pick('preset','Legacy');assert.equal(page.state().dynamics.room,'both','EQ-only preset changed Room');
+  assert.equal(page.element('dyn-room').disabled,false);
+});
+
+test('D-09: all Room values are accepted and malformed snapshot dynamics are dropped', async () => {
+  for(const room of ['off','unmud','centre','both']){
+    const p=makePage();p.deliver(settings({dynamics:{leveler:'peaks',limiter:'truepeak',ceiling:'clean',match:false,room}}));assert.equal(p.state().dynamics.room,room);
+  }
+  const p=makePage();p.deliver(settings({presets:{Bad:{...params(),dynamics:{room:'unknown'}},Legacy:params()},currentPreset:'Legacy'}));
+  assert.equal(p.audit.follow().chrome.dropped,1);assert.equal(Object.prototype.hasOwnProperty.call(p.audit.follow().chrome.presets,'Bad'),false);
 });
 
 let failures = 0;

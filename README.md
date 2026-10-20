@@ -9,6 +9,10 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 2. A local page in Chrome listens to BlackHole and runs the EQ chain.
 3. That page plays the result to your DAC, which it picks by its exact device ID.
 
+## Optional bass processing (1.2.0)
+
+Room offers Off, Unmud, Centre bass and Both; Leveler adds Bass peaks; Limiter adds True peak. All are unselected by default and follow Chrome's saved settings, including custom preset snapshots. Room locks with the other controls while following. An older snapshot missing Room means Off; an EQ-only preset leaves switches alone. Unknown modes are refused. The extension's comparison guide explains the measured behavior: Unmud alone does not stop voice ducking, Bass peaks lowers overall level by 8 dB, and Warm deliberately adds distortion. Headroom is deferred until a safe volume hold-and-confirm design exists. Nothing here updates a running page or installs itself.
+
 ## What you need
 
 - macOS with Google Chrome and [Node.js](https://nodejs.org/).
@@ -56,7 +60,7 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 npm test
 ```
 
-This runs every file in `tests/`. The worklet byte-copy check looks for the Tidal extension at `~/Documents/ChatGPT/tidal-miniplayer-extension`, or wherever `TIDAL_EXTENSION_DIR` points.
+Set `TIDAL_EXTENSION_DIR` to the sibling cache worktree when testing an isolated build. This runs every file in `tests/`. The worklet byte-copy check looks for the Tidal extension at `~/Documents/ChatGPT/tidal-miniplayer-extension`, or wherever `TIDAL_EXTENSION_DIR` points.
 
 ## Licence
 
