@@ -116,6 +116,21 @@ test('the default dropdown must not turn BlackHole 16ch into an explicit user ch
   }
 });
 
+test('wording: 16ch requires an explicit pick; aliases and microphones remain refused', () => {
+  const bh16 = { ...bh, deviceId: 'bh16', label: 'BlackHole 16ch' };
+  const mic = { ...bh, deviceId: 'mic', label: 'Physical microphone' };
+  const unselected = bridge.planCapture([bh16, mic, ifi]);
+  assert.equal(unselected.ok, false);
+  assert.equal(unselected.error, 'Choose a BlackHole input before starting.');
+  assert.equal(unselected.refusedMicrophone, true);
+  const selected = bridge.planCapture([bh16, mic, ifi], { inputDeviceId: 'bh16' });
+  assert.equal(selected.ok, true);
+  assert.equal(selected.constraints.audio.deviceId.exact, 'bh16');
+  assert.equal(bridge.planCapture([bh16, mic, ifi], { inputDeviceId: 'mic' }).ok, false);
+  const alias = { ...bh16, deviceId: 'default', label: 'Default - BlackHole 16ch' };
+  assert.match(bridge.planCapture([alias, mic, ifi]).error, /Refusing to open a physical microphone/);
+});
+
 let failures = 0;
 for (const [name, run] of cases) {
   try { await run(); console.log('PASS ' + name); }

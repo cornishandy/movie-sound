@@ -325,7 +325,7 @@ test('audio bridge refuses mics, BlackHole loops, and any audio device during im
   assert(src.includes('sampleRate: 96000'), '96 kHz request');
   assert(bridge.DEFAULT_PRESET_NAME === 'Late Night Movies & Dialogue', 'default preset');
   assert(bridge.FACTORY_PRESETS[bridge.DEFAULT_PRESET_NAME].hpf === 45, 'late night preset');
-  assert(bridge.DSP_SPEC.chain.join(' > ') === 'HPF > 3-band EQ > Auto-Balance / Bass-only Leveler > Loudness Match > Fast / Look-ahead Limiter > Clean / Warm Ceiling', 'chain');
+  assert(bridge.DSP_SPEC.chain.join(' > ') === 'HPF > 3-band EQ > Full / Slow / Bass only Leveler > Loudness Match > Fast / Look-ahead Limiter > Clean / Warm Ceiling', 'chain');
   assert(bridge.audioContextOptions(true).latencyHint === 'interactive', 'movie hint');
   assert(bridge.audioContextOptions(false).latencyHint === 'playback', 'music hint');
 
@@ -481,7 +481,11 @@ test('bridge applies live preset and dynamics, routes the clap through DSP, and 
     assert(!connections.some((row) => row[1] === ctx.destination), 'clap bypassed the DSP chain');
     assert(Math.abs(stopped - 1.28) < 1e-9, 'clap length ' + stopped);
     assert(body.dataset.clapFlash === '1' && classes.has('clap-flash') && filled, 'visual flash missing');
-    assert(status.textContent.includes('42 ms'), 'latency readout ' + status.textContent);
+    assert(status.textContent === 'Clap through the DSP chain. AudioContext base + output latency 42 ms.', 'latency readout ' + status.textContent);
+    const originalGet = globalThis.document.getElementById;
+    globalThis.document.getElementById = (id) => id === 'dyn-limiter' ? { value: 'lookahead' } : originalGet(id);
+    bridge.playClap(ctx, { hpf });
+    assert(status.textContent === 'Clap through the DSP chain. AudioContext base + output latency 42 ms plus look-ahead delay.', 'look-ahead caveat missing');
     const bare = [];
     const bareCtx = {
       state: 'running',

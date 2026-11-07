@@ -26,7 +26,7 @@ export const DSP_SPEC = {
   chain: [
     'HPF',
     '3-band EQ',
-    'Auto-Balance / Bass-only Leveler',
+    'Full / Slow / Bass only Leveler',
     'Loudness Match',
     'Fast / Look-ahead Limiter',
     'Clean / Warm Ceiling'
@@ -127,7 +127,9 @@ function pickInputDevice(inputs, options) {
   const exact = inputs.find((d) => isBlackHole2ch(d) && !isMutableAliasId(d.deviceId)) || null;
   if (!exact) {
     return {
-      error: 'BlackHole 2ch is not available. Refusing to open a physical microphone.',
+      error: inputs.some((d) => isBlackHoleDevice(d) && !isMutableAliasId(d.deviceId))
+        ? 'Choose a BlackHole input before starting.'
+        : 'BlackHole 2ch is not available. Refusing to open a physical microphone.',
       refusedMicrophone: inputs.some(isPhysicalMicrophone)
     };
   }
@@ -702,7 +704,7 @@ function showClapFlash(ctx) {
   const status = doc.getElementById ? doc.getElementById('status') : null;
   const ahead = clapLookaheadEnabled(doc);
   if (status) {
-    status.textContent = 'Clap through the DSP chain. AudioContext output latency ' + ms + ' ms'
+    status.textContent = 'Clap through the DSP chain. AudioContext base + output latency ' + ms + ' ms'
       + (ahead ? ' plus look-ahead delay' : '') + '.';
   }
   setTimeout(() => {
@@ -837,6 +839,10 @@ if (page) {
     page.title = (state.running ? '▶ ' : '') + 'Movie DSP bridge';
   }
 
+  function showCeiling(dynamics) {
+    if (ceilingEl) ceilingEl.textContent = dynamics.ceiling === 'warm' ? 'Warm' : 'Clean';
+  }
+
   function fillPresets(selected = STARTUP_PRESET_NAME, dynamics = STARTUP_DYNAMICS) {
     if (!presetSelect) return;
     presetSelect.textContent = '';
@@ -845,6 +851,15 @@ if (page) {
     // While following, Chrome's list also holds the factory names; show each name once.
     const groups = [['Your presets (from Chrome)', chromeNames], ['Factory presets', Object.keys(FACTORY_PRESETS).filter((n) => !own(chrome, n))]];
     const grouped = chromeNames.length > 0;
+    const matched = typeof selected === 'string' && groups.some(([, names]) => names.includes(selected));
+    if (!matched) {
+      const placeholder = page.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'Current settings';
+      placeholder.disabled = true;
+      placeholder.selected = true;
+      presetSelect.appendChild(placeholder);
+    }
     for (const [label, names] of groups) {
       if (!names.length) continue;
       const group = grouped ? page.createElement('optgroup') : presetSelect;
@@ -858,7 +873,7 @@ if (page) {
       }
       if (grouped) presetSelect.appendChild(group);
     }
-    presetSelect.value = selected;
+    presetSelect.value = matched ? selected : '';
     const startupDynamics = { 'dyn-leveler': dynamics.leveler, 'dyn-limiter': dynamics.limiter, 'dyn-ceiling': dynamics.ceiling };
     for (const [id, value] of Object.entries(startupDynamics)) {
       const el = page.getElementById(id);
@@ -866,6 +881,7 @@ if (page) {
     }
     const matchEl = page.getElementById('dyn-match');
     if (matchEl) matchEl.checked = dynamics.match;
+    showCeiling(dynamics);
   }
 
   // ---- Follow Chrome: the Tidal extension's movie-sound-link.js posts its saved EQ to this page ----
@@ -988,7 +1004,9 @@ if (page) {
       if (!explicitStillPresent && !has2ch && inputs.length) {
         const placeholder = page.createElement('option');
         placeholder.value = '';
-        placeholder.textContent = 'Select BlackHole 2ch…';
+        placeholder.textContent = inputs.some(isBlackHoleDevice)
+          ? 'Select a BlackHole input…'
+          : 'Select an input…';
         placeholder.selected = true;
         inputSelect.appendChild(placeholder);
       }
@@ -1306,7 +1324,7 @@ if (page) {
       if (levelerEl) levelerEl.textContent = leveler.toFixed(1) + ' dB';
       if (matchEl) matchEl.textContent = state.meters.trim.toFixed(1) + ' dB';
       if (limiterEl) limiterEl.textContent = limiter.toFixed(1) + ' dB';
-      if (ceilingEl) ceilingEl.textContent = state.dynamics.ceiling;
+      showCeiling(state.dynamics);
       const read = latencyReadout(state.ctx);
       if (latencyEl) {
         const ahead = state.dynamics && state.dynamics.limiter === 'lookahead';
@@ -1342,6 +1360,7 @@ if (page) {
     showFollowStatus();
   }
   function onPresetChange() {
+    if (presetSelect && !presetSelect.value) return;
     stopFollowingForManualPick();
     state.params = presetParams(presetSelect ? presetSelect.value : DEFAULT_PRESET_NAME);
     if (state.running && state.graph) applyPresetToGraph(state.graph, state.params, state.dynamics);
@@ -1349,6 +1368,7 @@ if (page) {
   function onDynamicsChange() {
     stopFollowingForManualPick();
     state.dynamics = readDynamics();
+    showCeiling(state.dynamics);
     if (state.running && state.graph) applyDynamicsToGraph(state.graph, state.dynamics, state.params);
   }
   if (presetSelect) presetSelect.addEventListener('change', onPresetChange);

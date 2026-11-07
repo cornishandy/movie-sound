@@ -136,6 +136,44 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
   return page;
 }
 
+test('wording: unnamed and unmatched presets show Current settings without changing sound on unfollow', async () => {
+  for (const currentPreset of [null, 'Missing preset']) {
+    const page = makePage();
+    const dynamics = { leveler: 'slow', match: true, limiter: 'lookahead', ceiling: 'warm' };
+    page.deliver(settings({ currentPreset, currentParams: params({ bass: 7 }), dynamics }));
+    assert.equal(page.element('preset').value, '');
+    const placeholder = page.element('preset').children.find(c => c.textContent === 'Current settings');
+    assert.ok(placeholder?.selected && placeholder.disabled);
+    assert.equal(page.element('meter-ceiling').textContent, 'Warm', 'followed ceiling while idle');
+    const before = JSON.stringify([page.state().params, page.state().dynamics]);
+    page.element('follow-chrome').checked = false;
+    page.element('follow-chrome').listeners.change();
+    assert.equal(page.element('preset').disabled, false);
+    assert.equal(page.element('preset').value, '');
+    assert.equal(JSON.stringify([page.state().params, page.state().dynamics]), before);
+    // The placeholder cannot be chosen to restore an arbitrary preset.
+    page.pick('preset', '');
+    assert.equal(JSON.stringify([page.state().params, page.state().dynamics]), before);
+    await page.start();
+    assert.equal(page.bass(), 7, 'Start changed the unnamed sound');
+    assert.equal(JSON.stringify([page.state().params, page.state().dynamics]), before);
+    page.pick('preset', 'Late Night Movies & Dialogue');
+    assert.equal(page.bass(), 3.5, 'a deliberate named preset pick still works');
+  }
+});
+
+test('wording: Ceiling follows manual selection while idle and while running', async () => {
+  const page = makePage({ follow: false });
+  assert.equal(page.element('meter-ceiling').textContent, 'Clean');
+  page.pick('dyn-ceiling', 'warm');
+  assert.equal(page.element('meter-ceiling').textContent, 'Warm');
+  await page.start();
+  assert.equal(page.graph().ceilingWarmGain.gain.value, 1);
+  page.pick('dyn-ceiling', 'clean');
+  assert.equal(page.element('meter-ceiling').textContent, 'Clean');
+  assert.equal(page.graph().ceilingWarmGain.gain.value, 0);
+});
+
 test('Fable B1: while following, the sound comes from Chrome\'s current settings, never a menu-name lookup', async () => {
   const page = makePage();
   // A stored preset shares a factory name but has its own values: Chrome plays 9, the factory preset is 5.
