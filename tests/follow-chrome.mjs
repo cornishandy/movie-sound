@@ -28,16 +28,26 @@ const settings = (over = {}) => ({
 });
 
 // A fake bridge page. `holdResume` keeps the audio context starting until the test lets it go.
-function makePage({ follow = true, holdResume = false, withFollowBox = true } = {}) {
+function makePage({ follow = true, holdResume = false, withFollowBox = true, chromeSettings = false } = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
       id, value: '', checked: false, disabled: false, textContent: '', dataset: {}, children: [], listeners: {},
-      appendChild(child) { this.children.push(child); },
+      appendChild(child) {
+        this.children.push(child);
+        if (['input-device', 'output-device'].includes(id) && (this.children.length === 1 || child.selected)) this.value = child.value;
+      },
       addEventListener(type, fn) { this.listeners[type] = fn; }
     });
     return elements.get(id);
   };
+  for (const id of ['input-device', 'output-device']) {
+    const select = element(id);
+    Object.defineProperty(select, 'textContent', {
+      get: () => '',
+      set() { select.children = []; select.value = ''; }
+    });
+  }
   element('input-device').value = 'bh2';
   element('output-device').value = 'ifi-1';
   element('movie-mode').checked = true;
@@ -48,7 +58,9 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
   const ramps = [];
   const param = (name) => ({
     name, value: 0,
-    setTargetAtTime(v, t, tau) { ramps.push({ name: this.name, v, tau }); this.value = v; }
+    setTargetAtTime(v, t, tau) { ramps.push({ name: this.name, v, tau }); this.value = v; },
+    cancelScheduledValues(t) { ramps.push({ name: this.name, cancel: t }); },
+    setValueAtTime(v, t) { ramps.push({ name: this.name, v, immediate: t }); this.value = v; }
   });
   let n = 0;
   const node = () => {
@@ -59,6 +71,13 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
       connect() {}, disconnect() {}, port: {}, parameters: new Map([['semitones', { value: 0 }]])
     };
   };
+  let devices = [
+    { kind: 'audioinput', deviceId: 'bh2', label: 'BlackHole 2ch' },
+    { kind: 'audiooutput', deviceId: 'ifi-1', label: 'iFi Pro iDSD' },
+    { kind: 'audiooutput', deviceId: 'speakers', label: 'Speakers' }
+  ];
+  const deviceListeners = {};
+  const sinks = [];
   let releaseResume = null;
   class FakeContext {
     constructor() {
@@ -66,7 +85,7 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
       this.sampleRate = 96000; this.currentTime = 5; this.destination = node();
       this.audioWorklet = { async addModule() {} };
     }
-    async setSinkId() {}
+    async setSinkId(id) { sinks.push(id); }
     resume() { return new Promise((resolve) => { releaseResume = () => { this.state = 'running'; resolve(); }; }); }
     async close() { this.state = 'closed'; }
     createMediaStreamSource() { return node(); }
@@ -97,20 +116,23 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
     },
     navigator: { mediaDevices: {
       async enumerateDevices() {
-        return [{ kind: 'audioinput', deviceId: 'bh2', label: 'BlackHole 2ch' }, { kind: 'audiooutput', deviceId: 'ifi-1', label: 'iFi Pro iDSD' }];
+        return devices;
       },
       async getUserMedia() { return { getTracks: () => [{ stop() {} }] }; },
-      addEventListener() {}
+      addEventListener(type, fn) { deviceListeners[type] = fn; }
     } },
     requestAnimationFrame() {}
   };
   vm.createContext(sandbox);
+  if (chromeSettings) vm.runInContext(fs.readFileSync(path.join(ROOT, 'bridge/chrome-settings.js'), 'utf8'), sandbox);
   // Expose the page's own state from inside its block, as orion/tests/live-repros.mjs does.
   const last = SRC.lastIndexOf('}');
   vm.runInContext(SRC.slice(0, last) + 'globalThis.audit = { state, presetParams, follow: () => follow };\n' + SRC.slice(last), sandbox);
   const audit = sandbox.audit;
   const page = {
-    element, posted, ramps, timers, audit,
+    element, posted, ramps, timers, audit, sinks,
+    setDevices(next) { devices = next; },
+    deviceChange() { return deviceListeners.devicechange(); },
     state: () => audit.state,
     graph: () => audit.state.graph,
     deliver(data, { source = win, origin = ORIGIN } = {}) {
@@ -128,13 +150,126 @@ function makePage({ follow = true, holdResume = false, withFollowBox = true } = 
     },
     pick(id, value) {
       element(id).value = value;
-      element(id).listeners.change();
+      element(id).listeners.change?.();
     },
     status: () => element('follow-status').textContent,
     bass: () => audit.state.graph.bassNode.gain.value
   };
   return page;
 }
+
+test('G1: movie startup, live presets and dynamics keep saved pitch parked', async () => {
+  const page = makePage({ chromeSettings: true }); // Follow checked, no extension message.
+  page.pick('preset', 'what');
+  await page.start();
+  const graph = page.graph();
+  assert.equal(page.state().params.semitones, -1.7, 'saved preset remains intact');
+  const check = () => {
+    assert.equal(graph.pitchNode.parameters.get('semitones').value, 0);
+    assert.equal(graph.pitchWetGain.gain.value, 0);
+    assert.equal(graph.pitchDryGain.gain.value, 1);
+  };
+  check();
+  page.pick('preset', 'weird,-1,14,-1,-4');
+  check();
+  page.pick('dyn-match', true);
+  check();
+  graph.pitchNode.port.onmessage({ data: { primed: true } });
+  check(); // even a late primed notification cannot open movie pitch
+});
+
+test('G1: music stays dry until primed and falls back immediately on dropout or parking', async () => {
+  const page = makePage({ chromeSettings: true });
+  page.element('movie-mode').checked = false;
+  page.pick('preset', 'what');
+  await page.start();
+  const graph = page.graph();
+  const pitch = graph.pitchNode.parameters.get('semitones');
+  const route = (wet, dry) => {
+    assert.equal(graph.pitchWetGain.gain.value, wet);
+    assert.equal(graph.pitchDryGain.gain.value, dry);
+  };
+  assert.equal(pitch.value, -1.7);
+  route(0, 1);
+  page.pick('dyn-leveler', 'slow');
+  route(0, 1);
+  graph.pitchNode.port.onmessage({ data: { primed: true } });
+  route(1, 0);
+  graph.pitchNode.port.onmessage({ data: { primed: false } });
+  route(0, 1);
+  for (const gain of [graph.pitchWetGain.gain, graph.pitchDryGain.gain]) {
+    const events = page.ramps.filter(e => e.name === gain.name);
+    assert.ok('cancel' in events.at(-2), 'dropout cancels the active fade');
+    assert.equal(events.at(-1).immediate, 5, 'dropout opens dry at current audio time');
+  }
+  page.pick('dyn-ceiling', 'warm');
+  page.pick('preset', 'weird,-1,14,-1,-4');
+  assert.equal(pitch.value, -1);
+  route(0, 1);
+  graph.pitchNode.port.onmessage({ data: { primed: true } });
+  route(1, 0);
+  // Observe the exact parking write: dry must already be fully open.
+  let shift = pitch.value;
+  Object.defineProperty(pitch, 'value', {
+    get: () => shift,
+    set(value) { if (value === 0) route(0, 1); shift = value; }
+  });
+  page.pick('preset', 'max-max-0');
+  assert.equal(pitch.value, 0);
+  route(0, 1);
+  page.pick('preset', 'what');
+  route(0, 1);
+  graph.pitchNode.port.onmessage({ data: { primed: true } });
+  route(1, 0);
+});
+
+test('G2: safe explicit output survives refresh, mic toggle, device change and Start', async () => {
+  const page = makePage();
+  await tick();
+  assert.equal(page.element('output-device').value, 'ifi-1');
+  page.pick('output-device', 'speakers');
+  for (const refresh of [
+    () => page.element('refresh').listeners.click(),
+    () => { page.element('mic-override').checked = true; page.element('mic-override').listeners.change(); },
+    () => page.deviceChange()
+  ]) {
+    await refresh();
+    await tick();
+    assert.equal(page.element('output-device').value, 'speakers');
+  }
+  await page.start();
+  assert.equal(page.state().outputDeviceId, 'speakers');
+  assert.deepEqual(page.sinks, ['speakers']);
+  page.element('refresh').listeners.click();
+  await tick();
+  assert.equal(page.element('output-device').value, 'speakers', 'live Refresh preserves next Start');
+  page.element('movie-mode').checked = false;
+  page.element('movie-mode').listeners.change();
+  for (let i = 0; i < 50 && page.sinks.length < 2; i++) await tick();
+  assert.deepEqual(page.sinks, ['speakers', 'speakers'], 'movie-mode restart keeps the explicit sink');
+});
+
+test('G2: absent or unsafe selections fall back to iFi, then first concrete output', async () => {
+  const page = makePage();
+  await tick();
+  const output = (deviceId, label) => ({ kind: 'audiooutput', deviceId, label });
+  for (const id of ['missing', 'default', 'communications', 'blackhole']) {
+    page.pick('output-device', id);
+    page.setDevices([output('default', 'Default'), output('communications', 'Communications'),
+      output('blackhole', 'BlackHole 2ch'), output('speakers', 'Speakers'), output('ifi-1', 'iFi Pro iDSD')]);
+    await page.deviceChange();
+    await tick();
+    assert.equal(page.element('output-device').value, 'ifi-1');
+    page.setDevices([output('default', 'Default'), output('blackhole', 'BlackHole 2ch'), output('speakers', 'Speakers')]);
+    await page.deviceChange();
+    await tick();
+    assert.equal(page.element('output-device').value, 'speakers');
+  }
+  page.setDevices([]);
+  await page.deviceChange();
+  await tick();
+  assert.equal(page.element('output-device').value, '');
+});
 
 test('wording: unnamed and unmatched presets show Current settings without changing sound on unfollow', async () => {
   for (const currentPreset of [null, 'Missing preset']) {
@@ -433,6 +568,7 @@ test('the real movie-sound-link.js feeds the bridge (skips without the Tidal ext
     }
   };
   vm.createContext(sandbox);
+  if (chromeSettings) vm.runInContext(fs.readFileSync(path.join(ROOT, 'bridge/chrome-settings.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(linkFile, 'utf8'), sandbox);
   // The bridge asked at load (before the link existed) and again on "ready": hand those asks to the link.
   for (const p of bridgeListener.filter((x) => x.data.type === 'request-chrome-eq')) {

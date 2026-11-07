@@ -405,7 +405,7 @@ export function chromeFollowCandidate(msg) {
   };
 }
 
-function wireGraph(ctx, source, params, dynamics, meters) {
+function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
   const dyn = normaliseDynamics(dynamics);
   const off = {
     hpf: false,
@@ -533,8 +533,6 @@ function wireGraph(ctx, source, params, dynamics, meters) {
     dspPathGain.connect(pitchNode);
     pitchNode.connect(pitchWetGain);
     pitchWetGain.connect(hpfNode);
-    const shift = Math.abs(Number(params.semitones) || 0) >= 0.05 ? Number(params.semitones) : 0;
-    try { pitchNode.parameters.get('semitones').value = shift; } catch (err) { meters.error = err.message; }
   }
   hpfNode.connect(bassNode);
   bassNode.connect(midNode);
@@ -609,10 +607,19 @@ function wireGraph(ctx, source, params, dynamics, meters) {
     pitchWetGain,
     pitchDryGain,
     pitchNode,
+    movieMode,
+    pitchPrimed: false,
     // Changes jump while the graph is being set up, and glide once start() marks it live.
     ctx,
     live: false
   };
+  if (pitchNode) {
+    pitchNode.port.onmessage = ({ data }) => {
+      if (!data || typeof data.primed !== 'boolean') return;
+      graph.pitchPrimed = data.primed;
+      applyPitchRouting(graph, graph.params || params);
+    };
+  }
   applyPresetToGraph(graph, params, dyn);
   applyDynamicsToGraph(graph, dyn, params);
   return graph;
@@ -631,12 +638,38 @@ function setAudioParam(param, value, graph, ramp = ROUTE_RAMP) {
   param.value = value;
 }
 
+// The parked/starved worklet outputs silence. Open dry immediately before parking
+// or on dropout; only glide toward wet once the worklet says it has audio.
+function applyPitchRouting(graph, params) {
+  const requested = Number(params.semitones) || 0;
+  const shift = graph.movieMode !== false || Math.abs(requested) < 0.05 ? 0 : requested;
+  const open = !!graph.pitchNode && shift !== 0 && graph.pitchPrimed === true;
+  for (const [param, value] of [
+    [graph.pitchDryGain && graph.pitchDryGain.gain, open ? 0 : 1],
+    [graph.pitchWetGain && graph.pitchWetGain.gain, open ? 1 : 0]
+  ]) {
+    if (!param) continue;
+    if (open) setAudioParam(param, value, graph);
+    else if (!graph.live) param.value = value;
+    else {
+      // Cancel an in-flight wet fade as well as setting the immediate fallback.
+      const now = graph.ctx ? graph.ctx.currentTime : 0;
+      if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(now);
+      if (typeof param.setValueAtTime === 'function') param.setValueAtTime(value, now);
+      else param.value = value;
+    }
+  }
+  if (graph.pitchNode && graph.pitchNode.parameters) {
+    try { graph.pitchNode.parameters.get('semitones').value = shift; } catch (err) { /* parameter missing */ }
+  }
+  if (!shift) graph.pitchPrimed = false;
+}
+
 function applyRouting(graph, params, dynamics) {
   const dyn = normaliseDynamics(dynamics);
   const compOff = params.autoBalance === false;
   const bypass = params.bypass === true;
   const useBand = !compOff && dyn.leveler === 'bass' && !!graph.bandLevelerNode;
-  const shifting = !!graph.pitchNode && Math.abs(Number(params.semitones) || 0) >= 0.05;
   setAudioParam(graph.dspPathGain && graph.dspPathGain.gain, bypass ? 0 : 1, graph);
   setAudioParam(graph.directPassThroughGain && graph.directPassThroughGain.gain, bypass ? 1 : 0, graph);
   setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, !compOff && !useBand ? 1 : 0, graph);
@@ -648,8 +681,7 @@ function applyRouting(graph, params, dynamics) {
   setAudioParam(graph.limiterFastGain && graph.limiterFastGain.gain, dyn.limiter === 'lookahead' && graph.lookaheadNode ? 0 : 1, graph);
   setAudioParam(graph.ceilingWarmGain && graph.ceilingWarmGain.gain, dyn.ceiling === 'warm' ? 1 : 0, graph);
   setAudioParam(graph.ceilingCleanGain && graph.ceilingCleanGain.gain, dyn.ceiling === 'warm' ? 0 : 1, graph);
-  setAudioParam(graph.pitchWetGain && graph.pitchWetGain.gain, shifting ? 1 : 0, graph);
-  setAudioParam(graph.pitchDryGain && graph.pitchDryGain.gain, shifting ? 0 : 1, graph);
+  applyPitchRouting(graph, params);
 }
 
 export function applyPresetToGraph(graph, params, dynamics) {
@@ -659,10 +691,6 @@ export function applyPresetToGraph(graph, params, dynamics) {
   setAudioParam(graph.midNode && graph.midNode.gain, params.mid, graph, PARAM_RAMP);
   setAudioParam(graph.highNode && graph.highNode.gain, params.high, graph, PARAM_RAMP);
   setAudioParam(graph.volumeGain && graph.volumeGain.gain, params.gain, graph, PARAM_RAMP);
-  if (graph.pitchNode && graph.pitchNode.parameters && graph.pitchNode.parameters.get) {
-    const shift = Math.abs(Number(params.semitones) || 0) >= 0.05 ? Number(params.semitones) : 0;
-    try { graph.pitchNode.parameters.get('semitones').value = shift; } catch (err) { /* parameter missing */ }
-  }
   graph.params = params;
   applyRouting(graph, params, dynamics || graph.dynamics || DEFAULT_DYNAMICS);
 }
@@ -794,6 +822,7 @@ if (page) {
   // Set only from the input select's change event. A browser-chosen first
   // option (for example BlackHole 16ch) is not an explicit selection.
   let userSelectedInputId = null;
+  let userSelectedOutputId = null;
   const audioJobs = [];
 
   function closeQuiet(ctx) {
@@ -1028,12 +1057,14 @@ if (page) {
       else if (!has2ch) inputSelect.value = '';
     }
     if (outputSelect) {
+      const chosen = outputs.find((device) => device.deviceId === userSelectedOutputId)
+        || outputs.find(isIfiProIdsd) || outputs[0];
       outputSelect.textContent = '';
       for (const device of outputs) {
         const opt = page.createElement('option');
         opt.value = device.deviceId;
         opt.textContent = device.label || 'Unnamed output';
-        if (isIfiProIdsd(device)) opt.selected = true;
+        if (device === chosen) opt.selected = true;
         outputSelect.appendChild(opt);
       }
       if (!outputs.length) {
@@ -1042,6 +1073,7 @@ if (page) {
         opt.textContent = 'No non-BlackHole output';
         outputSelect.appendChild(opt);
       }
+      outputSelect.value = chosen ? chosen.deviceId : '';
     }
     if (labelsAreHidden(devices) && !allowMic) setStatus(HIDDEN_LABEL_STATUS);
   }
@@ -1195,7 +1227,7 @@ if (page) {
     state.stream = stream;
     state.inputDeviceId = plan.inputDeviceId;
     state.outputDeviceId = plan.outputDeviceId;
-    state.graph = wireGraph(ctx, source, state.params, state.dynamics, state.meters);
+    state.graph = wireGraph(ctx, source, state.params, state.dynamics, state.meters, state.movieMode);
     if (ctx.state !== 'running') {
       try {
         await ctx.resume();
@@ -1340,6 +1372,12 @@ if (page) {
   if (inputSelect) {
     inputSelect.addEventListener('change', () => {
       userSelectedInputId = inputSelect.value ? inputSelect.value : null;
+    });
+  }
+
+  if (outputSelect) {
+    outputSelect.addEventListener('change', () => {
+      userSelectedOutputId = outputSelect.value || null;
     });
   }
 
