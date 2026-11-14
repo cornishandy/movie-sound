@@ -1,6 +1,6 @@
 -- Movie Sound: double-click to switch Andy's movie sound settings (the Chrome DSP bridge) on or off.
 -- On: runs `movie-audio on` (bridge server, bridge page in Chrome, Mac sound to BlackHole), presses the page's
--- Start button for you, then puts Chrome away so you're back in the browser you were using. Pressing Start needs Movie Sound allowed under
+-- Start button for you, and leaves Chrome open in front on the bridge page. Pressing Start needs Movie Sound allowed under
 -- System Settings > Privacy & Security > Accessibility; without that it asks you to click Start yourself.
 -- Off: runs `movie-audio off` (Mac sound straight to the iFi, bridge page closed, server stopped).
 -- Built with build.sh from this file; the icon comes from icon.swift.
@@ -23,16 +23,8 @@ on run
 		return
 	end if
 	if my pressStart() then
-		log "started; minimizing Chrome"
-		try
-			tell application "Google Chrome" to set minimized of front window to true
-			-- Hiding Chrome hands the screen back to the app you were in (Safari, Orion...), once the
-			-- minimize animation has finished.
-			delay 0.8
-			tell application "System Events" to set visible of process "Google Chrome" to false
-		on error e
-			log "minimize failed: " & e
-		end try
+		-- Chrome stays open in front, showing the bridge page (Andy, 14 Nov 2026: don't auto-minimize it).
+		log "started; leaving Chrome in front"
 		display notification "Your movie sound settings are on." with title "Movie sound ON"
 	else
 		display notification "Click Start on the Movie DSP bridge page in Chrome." with title "Movie sound: one click needed"

@@ -57,7 +57,7 @@ Settings from your other extensions stay out: `orion/extracted-settings.json` an
 
 ## The double-click app (18 Oct 2026)
 - **No Terminal.** Movie Sound.app is an AppleScript wrapper around `bin/movie-audio`.
-- **It presses Start for you.** Chrome won't play a page's sound until someone interacts with the page, so the app presses Return on the page's focused Start button (this needs Accessibility permission). Then it hides Chrome, so you're back in Safari.
+- **It presses Start for you.** Chrome won't play a page's sound until someone interacts with the page, so the app presses Return on the page's focused Start button (this needs Accessibility permission). Then it leaves Chrome open in front on the bridge page (Andy, 14 Nov 2026: "don't auto-minimize the chrome app"; it used to minimize and hide Chrome).
 - **Rebuild it only when its source changes.** Rebuilding re-signs the app, and macOS then forgets its Accessibility permission. `tools/install.sh` updates everything except the app.
 
 ## The bridge (18 Oct 2026)

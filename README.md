@@ -26,7 +26,7 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 
 ## Use
 
-- **Double-click Movie Sound.** The Mac's sound goes through the bridge page, which starts and then tucks Chrome away. Double-click again and the sound goes straight to the DAC; the page closes and its server stops.
+- **Double-click Movie Sound.** The Mac's sound goes through the bridge page, which starts and stays open in Chrome. Double-click again and the sound goes straight to the DAC; the page closes and its server stops.
 - **Change the EQ in the Tidal extension's popup.** Movie Sound follows the preset and the sliders as you change them, saved or not. Pitch stays off, as it does for video in the extension. To pick a preset on the bridge page instead, untick **Follow Chrome** there; tick it again to go back to following.
 - **Lip sync:** the bridge page's clap button plays a click with a flash, so you can check the delay by eye and ear.
 
