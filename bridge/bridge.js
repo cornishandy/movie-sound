@@ -95,10 +95,10 @@ function concreteOutputs(outputs) {
 
 function resolveAliasOutput(alias, concrete) {
   if (!alias) return null;
-  const wanted = aliasLabelTarget(alias.label).toLowerCase();
+  const wanted = aliasLabelTarget(alias.label);
   if (wanted) {
-    const exact = concrete.find((device) => String(device.label || '').trim().toLowerCase() === wanted);
-    if (exact) return exact;
+    const matched = matchPreferredOutput(concrete, wanted);
+    if (matched) return matched;
   }
   if (isIfiProIdsd(alias)) return concrete.find((device) => isIfiProIdsd(device)) || null;
   return null;
@@ -107,6 +107,55 @@ function resolveAliasOutput(alias, concrete) {
 export function isIfiProIdsd(device) {
   const label = String(device && device.label || '');
   return /ifi/i.test(label) && /idsd/i.test(label);
+}
+
+function normalizeDeviceLabel(label) {
+  return String(label || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function preferredOutputFromSearch(search) {
+  const raw = String(search || '').replace(/^\?/, '');
+  if (!raw) return '';
+  for (const part of raw.split('&')) {
+    const eq = part.indexOf('=');
+    const key = eq >= 0 ? part.slice(0, eq) : part;
+    if (key !== 'output') continue;
+    const val = eq >= 0 ? part.slice(eq + 1) : '';
+    try { return decodeURIComponent(val.replace(/\+/g, ' ')).trim(); } catch (err) { return ''; }
+  }
+  return '';
+}
+
+export function isBuiltInSpeaker(device) {
+  const label = String(device && device.label || '');
+  return /\b(macbook|imac|mac\s+studio|mac\s+mini)\b.*\bspeakers?\b/i.test(label)
+    || /\bbuilt-in\s+output\b/i.test(label)
+    || /\binternal\s+speakers?\b/i.test(label);
+}
+
+export function matchPreferredOutput(outputs, preferredLabel) {
+  const target = normalizeDeviceLabel(preferredLabel);
+  if (!target || /blackhole/i.test(target)) return null;
+  const concrete = concreteOutputs(outputs);
+  return concrete.find((d) => normalizeDeviceLabel(d.label) === target)
+    || concrete.find((d) => normalizeDeviceLabel(d.label).startsWith(target + ' ('))
+    || concrete.find((d) => {
+      const norm = normalizeDeviceLabel(d.label);
+      return norm && target.startsWith(norm + ' (');
+    })
+    || null;
+}
+
+export function pickDefaultOutput(outputs, preferredLabel) {
+  const concrete = concreteOutputs(outputs);
+  if (!concrete.length) return null;
+  if (preferredLabel) {
+    const preferred = matchPreferredOutput(concrete, preferredLabel);
+    if (preferred) return preferred;
+  }
+  return concrete.find(isIfiProIdsd)
+    || concrete.find((d) => !isBuiltInSpeaker(d))
+    || concrete[0];
 }
 
 export function isPhysicalMicrophone(device) {
@@ -163,14 +212,14 @@ function pickOutputDevice(outputs, options) {
     }
     return { device: resolved };
   }
-  const ifi = concrete.find((d) => isIfiProIdsd(d)) || null;
-  if (!ifi) {
+  const fallback = pickDefaultOutput(concrete, options.preferredOutputLabel);
+  if (!fallback) {
     return {
-      error: 'iFi Pro iDSD was not found. Choose a non-BlackHole output before starting.',
+      error: 'No non-BlackHole output device was found. Connect an output before starting.',
       needsOutput: true
     };
   }
-  return { device: ifi };
+  return { device: fallback };
 }
 
 export function planCapture(devices, options = {}) {
@@ -823,6 +872,9 @@ if (page) {
   // option (for example BlackHole 16ch) is not an explicit selection.
   let userSelectedInputId = null;
   let userSelectedOutputId = null;
+  const preferredOutputLabel = preferredOutputFromSearch(
+    typeof window !== 'undefined' && window && window.location ? window.location.search : ''
+  );
   const audioJobs = [];
 
   function closeQuiet(ctx) {
@@ -1058,7 +1110,7 @@ if (page) {
     }
     if (outputSelect) {
       const chosen = outputs.find((device) => device.deviceId === userSelectedOutputId)
-        || outputs.find(isIfiProIdsd) || outputs[0];
+        || pickDefaultOutput(outputs, preferredOutputLabel);
       outputSelect.textContent = '';
       for (const device of outputs) {
         const opt = page.createElement('option');
@@ -1132,6 +1184,7 @@ if (page) {
     const failCurrent = (message) => {
       if (myGen !== runGeneration) return;
       if (message != null) setStatus(message);
+      if (startBtn) startBtn.disabled = false;
       if (stopBtn) stopBtn.disabled = true;
     };
     const allowMic = !!(micOverride && micOverride.checked);
@@ -1159,6 +1212,7 @@ if (page) {
       allowMicrophone: allowMic,
       inputDeviceId: inputSelect && inputSelect.value ? inputSelect.value : undefined,
       outputDeviceId: outputSelect && outputSelect.value ? outputSelect.value : undefined,
+      preferredOutputLabel: preferredOutputLabel || undefined,
       movieMode: !(movieToggle && movieToggle.checked === false)
     });
     if (!plan.ok) {
@@ -1175,7 +1229,7 @@ if (page) {
     job.ctx = ctx;
     if (typeof ctx.setSinkId !== 'function') {
       closeQuiet(ctx);
-      failCurrent('This browser has no AudioContext.setSinkId. Open the bridge in Chrome so output can be pinned to the iFi Pro iDSD.');
+      failCurrent('This browser has no AudioContext.setSinkId. Open the bridge in Chrome so output can be pinned to your chosen device.');
       return;
     }
     try {
@@ -1378,6 +1432,9 @@ if (page) {
   if (outputSelect) {
     outputSelect.addEventListener('change', () => {
       userSelectedOutputId = outputSelect.value || null;
+      if (state.running && userSelectedOutputId) {
+        start().catch((err) => setStatus(err.message || String(err)));
+      }
     });
   }
 
@@ -1458,7 +1515,10 @@ if (page) {
       }
       const devices = await navigator.mediaDevices.enumerateDevices();
       const decision = captureMustStop(devices, state.inputDeviceId, state.allowMicrophone, state.outputDeviceId);
-      if (decision.stop) stop(decision.reason);
+      if (decision.stop) {
+        stop(decision.reason);
+        refreshDevices().catch(() => {});
+      }
     });
   }
   requestAnimationFrame(paint);

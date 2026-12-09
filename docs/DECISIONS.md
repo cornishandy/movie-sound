@@ -2,6 +2,14 @@
 
 Why Movie Sound works the way it does. Newest first.
 
+## Work without the iFi DAC turned on (8 Dec 2026)
+
+Andy wanted Movie Sound to launch and play through BlackHole to his LG TV (and KEF speakers) even when the iFi Pro iDSD is powered off. Three things used to block that:
+
+- **`movie-audio is-on`** only checked whether Mac sound was on BlackHole 2ch. If Mac sound was already on BlackHole while the bridge wasn't open, double-clicking Movie Sound treated it as "on" and ran `off` instead of `on`. It now requires an open bridge tab (or running server in headless mode) alongside BlackHole.
+- **`movie-audio off`** hardcoded switching back to `iFi Pro iDSD ` and exited on failure before closing the bridge. `on` now remembers the previous non-BlackHole output (passing it to the bridge tab as `?output=...`), and `off` restores that saved output — or falls back to iFi → another external output (e.g. LG TV) → built-in speakers — always closing the bridge tab and stopping the server.
+- **`bridge/bridge.js`** refused to start without an explicit dropdown pick when iFi was absent. `pickDefaultOutput` now matches `?output=...` first (handling Chrome's `(HDMI)` / `(VID:PID)` / `(Built-in)` suffixes), then falls back to iFi → external output → built-in speakers. Changing the Output dropdown while running also switches live. BlackHole feedback loops, mutable default aliases, and physical microphones remain strictly refused.
+
 ## EQ ranges doubled again, matching extension 1.5.9 (20 Oct 2026)
 
 Andy asked to "increase range again by 2x for low/mid/high" (4:17 AM). Movie Sound 1.1.2 now accepts Bass 0 to +56 dB and Mid and High −24 to +24 dB, matching extension 1.5.9. `tests/follow-chrome.mjs` checks every new end, refusal one 0.5 dB step past each, and acceptance of the old +28 / ±12 values. Out-of-range or non-finite settings are still refused whole, never clamped. Processing, switches, defaults, presets and the saved settings copy are unchanged. Install 1.1.2 with or before extension 1.5.9 so the new ends can be followed.

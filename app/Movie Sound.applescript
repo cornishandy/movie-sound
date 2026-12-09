@@ -2,14 +2,27 @@
 -- On: runs `movie-audio on` (bridge server, bridge page in Chrome, Mac sound to BlackHole), presses the page's
 -- Start button for you, and leaves Chrome open in front on the bridge page. Pressing Start needs Movie Sound allowed under
 -- System Settings > Privacy & Security > Accessibility; without that it asks you to click Start yourself.
--- Off: runs `movie-audio off` (Mac sound straight to the iFi, bridge page closed, server stopped).
+-- Off: runs `movie-audio off` (Mac sound straight back to your previous output or speakers/DAC, bridge page closed, server stopped).
 -- Built with build.sh from this file; the icon comes from icon.swift.
 property cmd : "$HOME/.local/bin/movie-audio"
 
 on run
 	if (do shell script cmd & " is-on") is "yes" then
-		do shell script cmd & " off"
-		display notification "Sound goes straight to your iFi." with title "Movie sound OFF"
+		try
+			set offMsg to do shell script cmd & " off 2>&1"
+		on error errText
+			display dialog "Couldn't turn movie sound off." & return & return & errText buttons {"OK"} default button 1 with title "Movie Sound" with icon caution
+			return
+		end try
+		set destName to "your speakers"
+		if offMsg contains "goes straight to " and offMsg contains "; the bridge page" then
+			set AppleScript's text item delimiters to "goes straight to "
+			set tailPart to text item 2 of offMsg
+			set AppleScript's text item delimiters to "; the bridge page"
+			set destName to text item 1 of tailPart
+			set AppleScript's text item delimiters to ""
+		end if
+		display notification "Sound goes straight to " & destName & "." with title "Movie sound OFF"
 		return
 	end if
 	try

@@ -13,7 +13,7 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 
 - macOS with Google Chrome and [Node.js](https://nodejs.org/).
 - [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) (`brew install blackhole-2ch`) and [SwitchAudioSource](https://github.com/deweller/switchaudio-osx) (`brew install switchaudio-osx`).
-- A USB DAC. It's set up for an **iFi Pro iDSD**. For another DAC, change `IFI` in `bin/movie-audio` and `isIfiProIdsd` in `bridge/bridge.js`.
+- Any macOS audio output (USB DAC, HDMI TV, speakers, or headphones). When you turn Movie Sound on, it targets the output your Mac is currently using and restores it when you turn it off. If the Mac is already on BlackHole, it prefers an **iFi Pro iDSD** when connected, then another external output (like a TV), then built-in speakers.
 - Optional: the Tidal miniplayer extension, 1.5.7 or later, in Chrome. With it, Movie Sound follows your EQ live (see the picture above).
 
 ## Install

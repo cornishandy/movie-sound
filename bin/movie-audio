@@ -1,13 +1,15 @@
 #!/bin/bash
-# movie-audio on|off|status — Mac sound through Andy's Chrome DSP bridge (BlackHole 2ch), or straight to the iFi DAC.
-#   on      start the bridge's local server if needed (for 12 hours; an already-open bridge page keeps
-#           working after that), open or show the bridge page in Chrome, send Mac sound to BlackHole.
+# movie-audio on|off|status — Mac sound through Andy's Chrome DSP bridge (BlackHole 2ch), or straight to your speakers/DAC.
+#   on      remember the current non-BlackHole output, start the bridge's local server if needed (for 12 hours; an
+#           already-open bridge page keeps working after that), open or show the bridge page in Chrome targeting that
+#           output, and send Mac sound to BlackHole.
 #           If the page isn't running yet, click Start on it: Chrome won't play a page's sound until it's clicked.
-#   off     send Mac sound back to the iFi, close the bridge page, stop its server.
+#   off     send Mac sound back to the previous output (or iFi, another external output, or built-in speakers), close
+#           the bridge page, and stop its server.
 #   status  what's on now.   is-on  prints yes or no (used by the Movie Sound app's on/off switch).
 # Usually run by double-clicking ~/Applications/Movie Sound.app, which also presses Start for you.
 # Test overrides: MOVIE_AUDIO_PORT, MOVIE_AUDIO_KEEP_ID, MOVIE_AUDIO_SAS, MOVIE_AUDIO_FOCUS=0, MOVIE_AUDIO_CHROME=0 (no Chrome
-# at all), MOVIE_AUDIO_BRIDGE_DIR.
+# at all), MOVIE_AUDIO_BRIDGE_DIR, MOVIE_AUDIO_STATE_DIR, MOVIE_AUDIO_PHONE_PAGE.
 set -u
 PORT="${MOVIE_AUDIO_PORT:-8791}"
 KEEP_ID="${MOVIE_AUDIO_KEEP_ID:-movie-dsp-bridge}"
@@ -18,6 +20,8 @@ USE_CHROME="${MOVIE_AUDIO_CHROME:-1}"
 PP="${MOVIE_AUDIO_PHONE_PAGE:-$HOME/.claude/bin/phone-page}"
 NODE="${MOVIE_AUDIO_NODE:-$(command -v node || echo /opt/homebrew/bin/node)}"
 LOG_DIR="$HOME/Library/Logs/movie-sound"
+STATE_DIR="${MOVIE_AUDIO_STATE_DIR:-$HOME/Library/Application Support/movie-sound}"
+PREV_FILE="$STATE_DIR/previous-output"
 BRIDGE_DIR="${MOVIE_AUDIO_BRIDGE_DIR:-$HOME/Library/Application Support/movie-sound/bridge}"
 URL="http://127.0.0.1:$PORT/"
 BLACKHOLE="BlackHole 2ch"
@@ -25,6 +29,83 @@ IFI="iFi Pro iDSD "   # the trailing space is part of the device's name
 
 server_up() { curl -s -o /dev/null -m 2 "$URL"; }
 chrome_running() { [ "$USE_CHROME" = 1 ] && [ "$(osascript -e 'application "Google Chrome" is running' 2>/dev/null)" = "true" ]; }
+
+is_blackhole() {
+  case "${1:-}" in
+    *[Bb][Ll][Aa][Cc][Kk][Hh][Oo][Ll][Ee]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_builtin_speaker() {
+  case "${1:-}" in
+    "MacBook"*[Ss]peakers*|"iMac"*[Ss]peakers*|"Mac Studio"*[Ss]peakers*|"Mac mini"*[Ss]peakers*|"Built-in Output"|"Internal Speakers") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+list_outputs() {
+  "$SAS" -a -t output 2>/dev/null
+}
+
+device_exists() {
+  local target="${1:-}" line
+  [ -n "$target" ] || return 1
+  while IFS= read -r line; do
+    [ "$line" = "$target" ] && return 0
+  done < <(list_outputs)
+  return 1
+}
+
+# Chooses the best non-BlackHole output currently connected: saved previous output -> iFi -> any external output -> built-in.
+pick_restore_output() {
+  local saved="" dev first_any=""
+  if [ -f "$PREV_FILE" ]; then
+    IFS= read -r saved < "$PREV_FILE" || true
+    if [ -n "$saved" ] && ! is_blackhole "$saved" && device_exists "$saved"; then
+      printf '%s\n' "$saved"
+      return 0
+    fi
+  fi
+  if device_exists "$IFI"; then
+    printf '%s\n' "$IFI"
+    return 0
+  fi
+  while IFS= read -r dev; do
+    [ -n "$dev" ] || continue
+    is_blackhole "$dev" && continue
+    if ! is_builtin_speaker "$dev"; then
+      printf '%s\n' "$dev"
+      return 0
+    fi
+    [ -z "$first_any" ] && first_any="$dev"
+  done < <(list_outputs)
+  if [ -n "$first_any" ]; then
+    printf '%s\n' "$first_any"
+    return 0
+  fi
+  return 1
+}
+
+url_encode() {
+  (
+    LC_ALL=C
+    local s="${1:-}" out="" i ch code
+    for ((i = 0; i < ${#s}; i++)); do
+      ch="${s:i:1}"
+      case "$ch" in
+        [a-zA-Z0-9.~_-]) out+="$ch" ;;
+        *) printf -v code '%d' "'$ch"; printf -v ch '%%%02X' "$(( code & 255 ))"; out+="$ch" ;;
+      esac
+    done
+    printf '%s' "$out"
+  )
+}
+
+trim_trailing_space() {
+  local s="${1:-}"
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
 
 # Prints the bridge tab's title (empty if there's no bridge tab). Never launches Chrome.
 bridge_tab_title() {
@@ -43,14 +124,25 @@ end run
 EOF
 }
 
+is_bridge_on() {
+  [ "$("$SAS" -c -t output 2>/dev/null)" = "$BLACKHOLE" ] || return 1
+  if [ "$USE_CHROME" = 1 ]; then
+    [ -n "$(bridge_tab_title)" ]
+  else
+    server_up
+  fi
+}
+
 # Shows the bridge tab, or opens one. A bridge tab that isn't running (no ▶ in its title, or an error page) is
-# reloaded first, so its Start button has the keyboard focus. Prints the resulting title.
+# reloaded (or navigated to the updated target output) first, so its Start button has the keyboard focus. Prints the resulting title.
 show_bridge_tab() {
   [ "$USE_CHROME" = 1 ] || return 0
-  osascript - "$URL" "$FOCUS" <<'EOF' 2>/dev/null
+  local open_url="${1:-$URL}"
+  osascript - "$URL" "$FOCUS" "$open_url" <<'EOF' 2>/dev/null
 on run argv
   set u to item 1 of argv
   set wantFocus to (item 2 of argv) is "1"
+  set openUrl to item 3 of argv
   tell application "Google Chrome"
     repeat with w in windows
       set i to 0
@@ -58,7 +150,11 @@ on run argv
         set i to i + 1
         if URL of t starts with u then
           if title of t contains "▶" then return title of t
-          reload t
+          if URL of t is openUrl then
+            reload t
+          else
+            set URL of t to openUrl
+          end if
           delay 1.5
           if wantFocus then
             set active tab index of w to i
@@ -71,7 +167,7 @@ on run argv
       end repeat
     end repeat
     if (count of windows) is 0 then make new window
-    tell window 1 to make new tab with properties {URL:u}
+    tell window 1 to make new tab with properties {URL:openUrl}
     if wantFocus then
       if minimized of window 1 then set minimized of window 1 to false
       activate
@@ -98,6 +194,19 @@ EOF
 
 case "${1:-}" in
   on)
+    current_out="$("$SAS" -c -t output 2>/dev/null || true)"
+    target_out=""
+    if [ -n "$current_out" ] && ! is_blackhole "$current_out"; then
+      mkdir -p "$STATE_DIR"
+      printf '%s\n' "$current_out" > "$PREV_FILE"
+      target_out="$current_out"
+    else
+      target_out="$(pick_restore_output || true)"
+    fi
+    open_url="$URL"
+    if [ -n "$target_out" ]; then
+      open_url="${URL}?output=$(url_encode "$target_out")"
+    fi
     # A server stopped by `off` takes up to ~20 s to exit; until then its keeper refuses a new one, so retry for 25 s.
     deadline=$(( $(date +%s) + 25 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -120,30 +229,63 @@ case "${1:-}" in
       echo "The bridge server didn't start. Its log: $log"
       exit 1
     fi
-    title="$(show_bridge_tab)"
+    title="$(show_bridge_tab "$open_url")"
     "$SAS" -t output -s "$BLACKHOLE" >/dev/null || { echo "Couldn't switch Mac sound to $BLACKHOLE."; exit 1; }
+    display_target="$(trim_trailing_space "$target_out")"
     if [[ "$title" == *"▶"* ]]; then
       echo "Movie audio ON: Mac sound goes through your DSP bridge, which is already running."
     else
-      echo "Movie audio ON: Mac sound now goes to the bridge. Click Start on the \"Movie DSP bridge\" page in Chrome; you'll hear nothing until you do."
+      echo "Movie audio ON: Mac sound now goes to the bridge${display_target:+ (targeting $display_target)}. Click Start on the \"Movie DSP bridge\" page in Chrome; you'll hear nothing until you do."
     fi
     ;;
   off)
-    "$SAS" -t output -s "$IFI" >/dev/null || { echo "Couldn't switch Mac sound to the iFi."; exit 1; }
+    current_out="$("$SAS" -c -t output 2>/dev/null || true)"
+    switched=""
+    if [ -n "$current_out" ] && ! is_blackhole "$current_out"; then
+      switched="$current_out"
+    else
+      target="$(pick_restore_output || true)"
+      if [ -n "$target" ] && "$SAS" -t output -s "$target" >/dev/null 2>&1; then
+        switched="$target"
+      else
+        while IFS= read -r dev; do
+          [ -n "$dev" ] || continue
+          is_blackhole "$dev" && continue
+          if "$SAS" -t output -s "$dev" >/dev/null 2>&1; then
+            switched="$dev"
+            break
+          fi
+        done < <(list_outputs)
+      fi
+    fi
     close_bridge_tabs
     [ -x "$PP" ] && "$PP" keep --stop "$KEEP_ID" >/dev/null 2>&1
     # Its keeper only notices the stop every 15 s, so end the bridge server (the listener on its port) now.
     pids="$(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null)"
     [ -n "$pids" ] && kill $pids 2>/dev/null
-    echo "Movie audio OFF: Mac sound goes straight to the iFi; the bridge page is closed and its server stopped."
+    if [ -n "$switched" ]; then
+      display_target="$(trim_trailing_space "$switched")"
+      echo "Movie audio OFF: Mac sound goes straight to $display_target; the bridge page is closed and its server stopped."
+    else
+      echo "Movie audio OFF: no non-BlackHole output was available to switch to; the bridge page is closed and its server stopped."
+      exit 1
+    fi
     ;;
   is-on)
-    if [ "$("$SAS" -c -t output)" = "$BLACKHOLE" ]; then echo yes; else echo no; fi
+    if is_bridge_on; then echo yes; else echo no; fi
     ;;
   status)
-    out="$("$SAS" -c -t output)"
+    out="$("$SAS" -c -t output 2>/dev/null || true)"
     title="$(bridge_tab_title)"
-    if [ "$out" = "$BLACKHOLE" ]; then echo "Mac sound: through the DSP bridge ($out)"; else echo "Mac sound: $out (bridge not in use)"; fi
+    if [ "$out" = "$BLACKHOLE" ]; then
+      if [ -n "$title" ] || { [ "$USE_CHROME" != 1 ] && server_up; }; then
+        echo "Mac sound: through the DSP bridge ($out)"
+      else
+        echo "Mac sound: $out (bridge not open)"
+      fi
+    else
+      echo "Mac sound: $out (bridge not in use)"
+    fi
     if server_up; then echo "Bridge server: running at $URL"; else echo "Bridge server: stopped"; fi
     if [ -z "$title" ]; then echo "Bridge page: not open"
     elif [[ "$title" == *"▶"* ]]; then echo "Bridge page: running"

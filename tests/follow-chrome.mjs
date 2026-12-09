@@ -568,7 +568,6 @@ test('the real movie-sound-link.js feeds the bridge (skips without the Tidal ext
     }
   };
   vm.createContext(sandbox);
-  if (chromeSettings) vm.runInContext(fs.readFileSync(path.join(ROOT, 'bridge/chrome-settings.js'), 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(linkFile, 'utf8'), sandbox);
   // The bridge asked at load (before the link existed) and again on "ready": hand those asks to the link.
   for (const p of bridgeListener.filter((x) => x.data.type === 'request-chrome-eq')) {
