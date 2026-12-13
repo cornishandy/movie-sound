@@ -7,7 +7,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node tests/verify-all.mjs && node tests/chrome-audio-settings.mjs && node tests/follow-chrome.mjs && node tests/non-ifi-outputs.mjs && node tests/review-r3-astra-boundaries.mjs && node tests/review-sol-adversarial.mjs",
+    "test": "node tests/verify-all.mjs && node tests/chrome-audio-settings.mjs && node tests/follow-chrome.mjs && node tests/non-ifi-outputs.mjs && node tests/review-r3-astra-boundaries.mjs && node tests/review-sol-adversarial.mjs && node tests/dsp-calibration.mjs",
     "install-live": "tools/install.sh"
   }
 }

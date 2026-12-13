@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Dialogue clarity benchmark · Movie Sound</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --ring: rgba(11,11,11,0.10); --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --pos: #257de0; --neg: #ec4647; --good: #006c10; --warn: #8a5d00; --fixed: #1b64be; --info: #666666;
+  --wash: rgba(37,125,224,0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --ring: rgba(255,255,255,0.10); --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --pos: #338ced; --neg: #eb6263; --good: #53c556; --warn: #fbb315; --fixed: #6aabf1; --info: #9c9c9c; --wash: rgba(51,140,237,0.12);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 24px 16px 64px; }
+header h1 { font-size: 28px; line-height: 1.2; margin: 4px 0 8px; font-weight: 650; }
+.eyebrow { color: var(--ink-2); font-size: 13px; margin: 0; }
+.sub { color: var(--ink-2); margin: 0 0 4px; max-width: 70ch; }
+h2 { font-size: 18px; margin: 0 0 4px; font-weight: 650; }
+h3 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 18px 18px 14px; margin: 16px 0; }
+.card > p.lede { color: var(--ink-2); margin: 0 0 12px; max-width: 72ch; }
+.takeaways { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 16px 0; }
+.take { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 14px 16px; }
+.take h3 { display: flex; gap: 8px; align-items: baseline; }
+.take p { margin: 0; color: var(--ink-2); }
+.badge { flex: none; display: inline-block; font-size: 11px; font-weight: 650; letter-spacing: .02em; text-transform: uppercase; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; color: var(--ink-2); }
+.tone-good .badge { color: var(--good); } .tone-warn .badge { color: var(--warn); } .tone-fixed .badge { color: var(--fixed); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; padding: 14px 16px; }
+.tile-label { color: var(--ink-2); font-size: 13px; }
+.tile-value { font-size: 30px; font-weight: 650; line-height: 1.2; margin: 2px 0; }
+.tile-note { color: var(--ink-2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 8px; color: var(--ink-2); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.key-line { width: 16px; height: 2px; border-radius: 1px; display: inline-block; }
+.key-bar { width: 12px; height: 10px; border-radius: 2px; display: inline-block; }
+.chart { width: 100%; position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart text.label { fill: var(--ink); }
+.chart text.value { fill: var(--ink); font-weight: 600; }
+.grid line { stroke: var(--grid); stroke-width: 1; }
+.axis line, line.axis { stroke: var(--axis); stroke-width: 1; }
+.ref { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.hit { fill: transparent; cursor: default; }
+.row:hover .hilite, .row:focus .hilite { fill: var(--wash); }
+.row:focus { outline: none; }
+.row:focus-visible .hilite { stroke: var(--s1); stroke-width: 1; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--ring); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.12); padding: 8px 10px; font-size: 13px; min-width: 140px; max-width: 280px; display: none; }
+#tip .t-title { color: var(--ink-2); margin-bottom: 4px; }
+#tip .t-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+#tip .t-row b { font-variant-numeric: tabular-nums; }
+#tip .t-name { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -18px; padding: 0 18px; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; min-width: 1100px; }
+th, td { padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+thead th { color: var(--ink-2); font-weight: 600; vertical-align: bottom; white-space: normal; min-width: 64px; }
+tbody th { text-align: left; font-weight: 500; position: sticky; left: 0; background: var(--surface); }
+thead th:first-child { text-align: left; position: sticky; left: 0; background: var(--surface); }
+tr.startup th, tr.startup td { background: var(--wash); }
+.tag { font-size: 11px; color: var(--ink-2); border: 1px solid var(--ring); border-radius: 99px; padding: 0 6px; margin-left: 4px; }
+.dim { color: var(--ink-2); }
+.findings { list-style: none; padding: 0; margin: 0; }
+.findings li { padding: 10px 0; border-bottom: 1px solid var(--grid); }
+.findings li:last-child { border-bottom: 0; }
+.findings p { margin: 2px 0 0; color: var(--ink-2); }
+.st { display: inline-block; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .02em; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; margin-right: 6px; }
+.st-Fixed { color: var(--fixed); } .st-Documented { color: var(--ink-2); } .st-Verified { color: var(--good); }
+footer { color: var(--ink-2); font-size: 13px; margin-top: 24px; }
+@media (max-width: 420px) { .tile-value { font-size: 24px; } .tile { padding: 12px; } main { padding: 16px 12px 48px; } .card { padding: 14px 12px 10px; } .table-wrap { margin: 0 -12px; padding: 0 12px; } }
+footer p { margin: 4px 0; max-width: 80ch; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <p class="eyebrow">Movie Sound · offline DSP benchmark · 13 Dec 2026 · first-pass layout</p>
+  <h1>Dialogue clarity benchmark</h1>
+  <p class="sub">Every preset (26) rendered through the bridge's real audio chain at 96 kHz with your startup dynamics: Full leveler where the preset has AUTO on, Look-ahead limiter, Clean ceiling. Test sounds: a whisper, normal dialogue, an explosion, rumble under speech, and a quiet-loud-quiet scene.</p>
+</header>
+
+<section class="takeaways" aria-label="Takeaways">
+<article class="take tone-good"><h3><span class="badge">Good</span>Nothing gets too loud with your startup settings</h3><p>All 25 processed presets stay at or under −0.63 dBFS on every test, explosions included. The worst true peak is −0.30 dBTP (8-0.5-1.5).</p></article>
+<article class="take tone-warn"><h3><span class="badge">Watch</span>The Fast limiter clips bass-heavy presets</h3><p>With Fast instead of Look-ahead, 25 of 25 presets push past full scale into the output ceiling, which flattens the peaks (hard clipping) on explosions and bass hits. Look-ahead, your startup choice, flattens none.</p></article>
+<article class="take tone-info"><h3><span class="badge">Note</span>Big bass makes rumble louder than voices</h3><p>Presets with 8 dB or more of bass make rumble up to 12 dB louder next to speech (typical 8.2 dB). Late Night Movies &amp; Dialogue costs 2.5 dB; Flat costs 0. The leveler and limiter can&#39;t undo this: it is the EQ.</p></article>
+<article class="take tone-info"><h3><span class="badge">Note</span>AUTO lifts whispers and evens out loud scenes</h3><p>Turning AUTO on (max-max-0-auto) lifts a whisper by 6.1 dB instead of 3.2 dB and narrows the loudness range from 5.3 to 3.7 LU. The trade: voices dip 4.5 dB under heavy rumble.</p></article>
+<article class="take tone-good"><h3><span class="badge">Good</span>The model matches your real film session</h3><p>Against the Mother of Flies measurement the model is within 1 dB on 4 of 6 bands (low-mids 2.0 dB under, since film energy sits near the bass corner) and peaks at −0.63 dBFS against the measured −0.6.</p></article>
+<article class="take tone-fixed"><h3><span class="badge">Fixed</span>Fixed: the leveler meter showed work it wasn&#39;t doing</h3><p>With AUTO off, the meter still read the compressor that AUTO routes around (the session log shows 0.7–2.9 dB; the model gives 1.3–1.9 dB on film-level audio). It now reads 0. The sound never changed.</p></article>
+</section>
+
+<section class="tiles" aria-label="Headline numbers">
+<div class="tile"><div class="tile-label">Dialogue lift, startup preset</div><div class="tile-value">+3.1 dB</div><div class="tile-note">300 Hz–3.4 kHz on normal dialogue (max-max-0)</div></div>
+<div class="tile"><div class="tile-label">Loudest sample, any preset</div><div class="tile-value">−0.63 dBFS</div><div class="tile-note">Startup dynamics; nothing reaches the ceiling&#39;s flat top</div></div>
+<div class="tile"><div class="tile-label">Presets that clip with Fast</div><div class="tile-value">25 of 25</div><div class="tile-note">Samples flattened by the ceiling on explosions</div></div>
+<div class="tile"><div class="tile-label">Bands within 1 dB of your film</div><div class="tile-value">4 of 6</div><div class="tile-note">Model vs the Mother of Flies session</div></div>
+</section>
+
+<section class="card">
+  <h2>Speech next to rumble</h2>
+  <p class="lede">How much each preset changes speech (1–3 kHz) against a rumble bed (40–100 Hz). Below zero, the rumble gets louder relative to voices. The dashed tick is what the EQ alone predicts: the leveler and limiter barely move it.</p>
+  <div class="legend"><span><i class="key-bar" style="background:var(--pos)"></i>Voices gain on rumble</span><span><i class="key-bar" style="background:var(--neg)"></i>Rumble gains on voices</span><span><i class="key-line" style="background:var(--ink-2)"></i>EQ prediction</span></div>
+  <div class="chart" id="c-srr"></div>
+</section>
+
+<section class="card">
+  <h2>Dialogue lift</h2>
+  <p class="lede">Level change on normal dialogue in the speech band (300 Hz–3.4 kHz) and the consonant band (1–4 kHz), and on a whisper. Higher means easier to hear, as long as the rest of the mix doesn't rise more.</p>
+  <div class="legend"><span><i class="key-dot" style="background:var(--s1)"></i>Speech band 300–3.4k</span><span><i class="key-dot" style="background:var(--s2)"></i>Consonants 1–4k</span><span><i class="key-dot" style="background:var(--s3)"></i>Whisper</span></div>
+  <div class="chart" id="c-lift"></div>
+</section>
+
+<section class="card">
+  <h2>An explosion, step by step (max-max-0)</h2>
+  <p class="lede">Dialogue at −20 dBFS, then a bang peaking at 0 dBFS (shaded), then dialogue again. Top: level in and out (20 ms windows). Bottom: how far the limiter turns things down.</p>
+  <div class="legend"><span><i class="key-line" style="background:var(--s1)"></i>Input</span><span><i class="key-line" style="background:var(--s2)"></i>Output</span></div>
+  <div class="chart" id="c-boom"></div>
+  <div class="chart" id="c-boom-gr"></div>
+</section>
+
+<section class="card">
+  <h2>Attack and release</h2>
+  <p class="lede">A 1 kHz tone jumps 24 dB at 0 s and drops back at 1.0 s. Look-ahead is already down when the jump arrives and lets go in about 130 ms. The Fast limiter still lets the tone out above full scale (+1.00 dBFS), so the ceiling flattened 31,976 samples here.</p>
+  <div class="legend"><span><i class="key-line" style="background:var(--s1)"></i>Look-ahead (startup)</span><span><i class="key-line" style="background:var(--s2)"></i>Fast limiter</span><span><i class="key-line" style="background:var(--s3)"></i>AUTO on, Full</span><span><i class="key-line" style="background:var(--s4)"></i>AUTO on, Slow</span></div>
+  <div class="chart" id="c-step"></div>
+</section>
+
+<section class="card">
+      <h2>Loudness range</h2>
+      <p class="lede">Change in loudness range (EBU LRA) on the quiet-loud-quiet scene. Below zero, quiet and loud parts sit closer together.</p>
+      <div class="legend"><span><i class="key-bar" style="background:var(--pos)"></i>Narrower</span><span><i class="key-bar" style="background:var(--neg)"></i>Wider</span></div>
+      <div class="chart" id="c-lra"></div>
+</section>
+
+<section class="card">
+      <h2>Model vs your film</h2>
+      <p class="lede">Band-by-band change from the Mother of Flies session (max-max-0, 20:54–23:13) against the model with the same settings.</p>
+      <div class="legend"><span><i class="key-dot" style="background:var(--s1)"></i>Model</span><span><i class="key-dot" style="background:var(--s2)"></i>Measured</span></div>
+      <div class="chart" id="c-cal"></div>
+</section>
+
+<section class="card">
+  <h2>Every preset</h2>
+  <p class="lede">dB unless noted. Speech vs rumble shows the measured change with the EQ prediction in brackets. Attack "ahead" means the gain was already down when the jump arrived.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Preset</th><th>AUTO</th><th>Dialogue 300–3.4k</th><th>Consonants 1–4k</th><th>Whisper</th><th>Speech vs rumble</th><th>Voice dip under rumble</th><th>Pumping</th><th>LRA in → out (LU)</th><th>Spread P95–P10 in → out</th><th>Explosion max cut</th><th>Attack / release</th><th>Sample peak (dBFS)</th><th>True peak (dBTP)</th><th>Fast: samples flattened</th></tr></thead>
+    <tbody>
+<tr>
+  <th scope="row">801</th>
+  <td>off</td>
+  <td>+0.1</td><td>0.0</td><td>+0.1</td>
+  <td>−7.4 <span class="dim">(−7.5)</span></td><td>−0.1</td><td>0.5</td>
+  <td>5.3 → 8.0</td><td>7.2 → 9.8</td>
+  <td>7.0</td><td>— / —</td>
+  <td>−0.63</td><td>−0.32</td><td>36,238</td>
+</tr>
+<tr>
+  <th scope="row">8,-3,-3</th>
+  <td>on</td>
+  <td>+1.1</td><td>+0.6</td><td>+1.4</td>
+  <td>−8.6 <span class="dim">(−9.0)</span></td><td>−1.8</td><td>1.8</td>
+  <td>5.3 → 6.5</td><td>7.2 → 8.5</td>
+  <td>9.8</td><td>ahead / 56 ms</td>
+  <td>−0.63</td><td>−0.48</td><td>12,966</td>
+</tr>
+<tr>
+  <th scope="row">8-0.5-1.5</th>
+  <td>on</td>
+  <td>+2.4</td><td>+2.4</td><td>+3.2</td>
+  <td>−6.8 <span class="dim">(−7.2)</span></td><td>−1.9</td><td>1.8</td>
+  <td>5.3 → 5.7</td><td>7.2 → 7.4</td>
+  <td>9.9</td><td>ahead / 79 ms</td>
+  <td>−0.63</td><td>−0.30</td><td>13,254</td>
+</tr>
+<tr>
+  <th scope="row">9-0.5-1.5-no-yes</th>
+  <td>off</td>
+  <td>−0.1</td><td>−0.3</td><td>−0.2</td>
+  <td>−8.4 <span class="dim">(−8.6)</span></td><td>−0.1</td><td>1.1</td>
+  <td>5.3 → 8.3</td><td>7.2 → 10.3</td>
+  <td>7.8</td><td>— / —</td>
+  <td>−0.63</td><td>−0.31</td><td>37,410</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile+MoreBass</th>
+  <td>off</td>
+  <td>+0.3</td><td>+0.3</td><td>+0.3</td>
+  <td>−4.6 <span class="dim">(−4.6)</span></td><td>0.0</td><td>0.0</td>
+  <td>5.3 → 7.2</td><td>7.2 → 9.1</td>
+  <td>4.4</td><td>ahead / 12 ms</td>
+  <td>−0.63</td><td>−0.36</td><td>28,454</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile+MoreBass+Auto</th>
+  <td>on</td>
+  <td>+2.4</td><td>+2.5</td><td>+3.2</td>
+  <td>−4.3 <span class="dim">(−4.6)</span></td><td>−1.2</td><td>1.4</td>
+  <td>5.3 → 5.3</td><td>7.2 → 7.1</td>
+  <td>7.5</td><td>ahead / 79 ms</td>
+  <td>−0.63</td><td>−0.46</td><td>6,394</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile+MoreBass+Auto(evenmorebass)</th>
+  <td>on</td>
+  <td>+2.4</td><td>+2.4</td><td>+3.2</td>
+  <td>−5.9 <span class="dim">(−6.3)</span></td><td>−1.6</td><td>1.6</td>
+  <td>5.3 → 5.6</td><td>7.2 → 7.3</td>
+  <td>9.1</td><td>ahead / 79 ms</td>
+  <td>−0.63</td><td>−0.37</td><td>9,792</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile+MoreBass+Auto+MaxMid</th>
+  <td>on</td>
+  <td>+4.6</td><td>+5.4</td><td>+6.1</td>
+  <td>−1.4 <span class="dim">(−1.7)</span></td><td>−1.3</td><td>1.4</td>
+  <td>5.3 → 3.4</td><td>7.2 → 4.9</td>
+  <td>7.7</td><td>ahead / 109 ms</td>
+  <td>−0.63</td><td>−0.44</td><td>5,978</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile+MoreBass+Auto+MaxMid2</th>
+  <td>off</td>
+  <td>+3.1</td><td>+3.9</td><td>+3.2</td>
+  <td>−7.4 <span class="dim">(−7.8)</span></td><td>−1.0</td><td>3.4</td>
+  <td>5.3 → 5.5</td><td>7.2 → 7.2</td>
+  <td>10.4</td><td>ahead / 130 ms</td>
+  <td>−0.63</td><td>−0.35</td><td>47,244</td>
+</tr>
+<tr class="startup">
+  <th scope="row">max-max-0 <span class="tag">startup</span></th>
+  <td>off</td>
+  <td>+3.1</td><td>+3.9</td><td>+3.2</td>
+  <td>−8.2 <span class="dim">(−8.6)</span></td><td>−1.5</td><td>4.0</td>
+  <td>5.3 → 5.5</td><td>7.2 → 7.3</td>
+  <td>11.3</td><td>ahead / 130 ms</td>
+  <td>−0.63</td><td>−0.36</td><td>52,840</td>
+</tr>
+<tr>
+  <th scope="row">max-max-0-auto</th>
+  <td>on</td>
+  <td>+4.5</td><td>+5.3</td><td>+6.1</td>
+  <td>−8.7 <span class="dim">(−9.5)</span></td><td>−4.5</td><td>3.7</td>
+  <td>5.3 → 3.7</td><td>7.2 → 5.1</td>
+  <td>15.1</td><td>ahead / 109 ms</td>
+  <td>−0.63</td><td>−0.38</td><td>24,776</td>
+</tr>
+<tr>
+  <th scope="row">maxBass1</th>
+  <td>on</td>
+  <td>+3.0</td><td>+3.2</td><td>+3.9</td>
+  <td>−4.4 <span class="dim">(−4.7)</span></td><td>−1.4</td><td>1.5</td>
+  <td>5.3 → 4.8</td><td>7.2 → 6.4</td>
+  <td>8.2</td><td>ahead / 86 ms</td>
+  <td>−0.63</td><td>−0.40</td><td>8,002</td>
+</tr>
+<tr>
+  <th scope="row">maxBass2</th>
+  <td>on</td>
+  <td>+2.4</td><td>+2.4</td><td>+3.2</td>
+  <td>−7.6 <span class="dim">(−8.1)</span></td><td>−2.2</td><td>2.0</td>
+  <td>5.3 → 5.8</td><td>7.2 → 7.5</td>
+  <td>10.8</td><td>ahead / 79 ms</td>
+  <td>−0.63</td><td>−0.32</td><td>16,204</td>
+</tr>
+<tr>
+  <th scope="row">maxBass3</th>
+  <td>on</td>
+  <td>+3.4</td><td>+3.7</td><td>+4.4</td>
+  <td>−10.3 <span class="dim">(−11.1)</span></td><td>−4.4</td><td>3.7</td>
+  <td>5.3 → 5.0</td><td>7.2 → 6.5</td>
+  <td>15.1</td><td>ahead / 91 ms</td>
+  <td>−0.63</td><td>−0.36</td><td>24,218</td>
+</tr>
+<tr>
+  <th scope="row">maxBass4</th>
+  <td>off</td>
+  <td>+1.1</td><td>+1.3</td><td>+1.0</td>
+  <td>−11.1 <span class="dim">(−11.6)</span></td><td>−1.8</td><td>4.6</td>
+  <td>5.3 → 7.5</td><td>7.2 → 9.5</td>
+  <td>12.1</td><td>ahead / 73 ms</td>
+  <td>−0.63</td><td>−0.39</td><td>61,580</td>
+</tr>
+<tr>
+  <th scope="row">weird,-.5,12,0,0</th>
+  <td>on</td>
+  <td>+2.2</td><td>+2.1</td><td>+2.9</td>
+  <td>−10.3 <span class="dim">(−10.9)</span></td><td>−3.3</td><td>3.1</td>
+  <td>5.3 → 6.0</td><td>7.2 → 7.8</td>
+  <td>13.4</td><td>ahead / 76 ms</td>
+  <td>−0.63</td><td>−0.38</td><td>20,320</td>
+</tr>
+<tr>
+  <th scope="row">weird,-1,14,-1,-4</th>
+  <td>on</td>
+  <td>+1.8</td><td>+1.5</td><td>+2.2</td>
+  <td>−12.5 <span class="dim">(−13.3)</span></td><td>−4.3</td><td>3.7</td>
+  <td>5.3 → 6.5</td><td>7.2 → 8.3</td>
+  <td>15.0</td><td>ahead / 70 ms</td>
+  <td>−0.63</td><td>−0.45</td><td>23,696</td>
+</tr>
+<tr>
+  <th scope="row">what</th>
+  <td>on</td>
+  <td>+3.2</td><td>+3.2</td><td>+3.9</td>
+  <td>−0.1 <span class="dim">(−0.5)</span></td><td>−0.6</td><td>1.2</td>
+  <td>5.3 → 4.1</td><td>7.2 → 5.7</td>
+  <td>4.6</td><td>ahead / 86 ms</td>
+  <td>−0.63</td><td>−0.63</td><td>1,958</td>
+</tr>
+<tr>
+  <th scope="row">Punchy Bass &amp; Clarity</th>
+  <td>on</td>
+  <td>+2.8</td><td>+3.0</td><td>+3.7</td>
+  <td>−4.2 <span class="dim">(−4.6)</span></td><td>−1.3</td><td>1.4</td>
+  <td>5.3 → 5.2</td><td>7.2 → 6.8</td>
+  <td>8.6</td><td>ahead / 83 ms</td>
+  <td>−0.63</td><td>−0.36</td><td>7,090</td>
+</tr>
+<tr>
+  <th scope="row">Clean DJ (Anti-Distortion)</th>
+  <td>on</td>
+  <td>+2.6</td><td>+2.7</td><td>+3.5</td>
+  <td>−4.2 <span class="dim">(−4.6)</span></td><td>−1.3</td><td>1.4</td>
+  <td>5.3 → 5.5</td><td>7.2 → 7.2</td>
+  <td>8.0</td><td>ahead / 81 ms</td>
+  <td>−0.63</td><td>−0.33</td><td>6,434</td>
+</tr>
+<tr>
+  <th scope="row">Deep Sub-Bass (Dub/Trap)</th>
+  <td>on</td>
+  <td>+2.2</td><td>+2.2</td><td>+2.9</td>
+  <td>−7.3 <span class="dim">(−7.7)</span></td><td>−2.0</td><td>1.8</td>
+  <td>5.3 → 5.9</td><td>7.2 → 7.7</td>
+  <td>10.5</td><td>ahead / 76 ms</td>
+  <td>−0.63</td><td>−0.32</td><td>12,964</td>
+</tr>
+<tr>
+  <th scope="row">Club / Festival Bangers</th>
+  <td>on</td>
+  <td>+3.0</td><td>+3.3</td><td>+4.0</td>
+  <td>−5.7 <span class="dim">(−6.1)</span></td><td>−1.8</td><td>1.7</td>
+  <td>5.3 → 5.6</td><td>7.2 → 7.2</td>
+  <td>10.1</td><td>ahead / 86 ms</td>
+  <td>−0.63</td><td>−0.35</td><td>9,714</td>
+</tr>
+<tr>
+  <th scope="row">Audiophile Clean (Flat Bass)</th>
+  <td>off</td>
+  <td>+0.3</td><td>+0.3</td><td>+0.3</td>
+  <td>−1.9 <span class="dim">(−1.9)</span></td><td>0.0</td><td>0.0</td>
+  <td>5.3 → 6.3</td><td>7.2 → 8.2</td>
+  <td>2.5</td><td>ahead / 12 ms</td>
+  <td>−0.63</td><td>−0.61</td><td>10,726</td>
+</tr>
+<tr>
+  <th scope="row">Late Night Movies &amp; Dialogue</th>
+  <td>on</td>
+  <td>+3.4</td><td>+3.8</td><td>+4.4</td>
+  <td>−2.5 <span class="dim">(−2.8)</span></td><td>−1.1</td><td>1.3</td>
+  <td>5.3 → 4.4</td><td>7.2 → 5.9</td>
+  <td>7.1</td><td>ahead / 91 ms</td>
+  <td>−0.63</td><td>−0.43</td><td>1,530</td>
+</tr>
+<tr>
+  <th scope="row">Acoustic &amp; Live</th>
+  <td>off</td>
+  <td>+1.0</td><td>+1.3</td><td>+1.1</td>
+  <td>−2.9 <span class="dim">(−2.8)</span></td><td>0.0</td><td>0.0</td>
+  <td>5.3 → 6.8</td><td>7.2 → 8.6</td>
+  <td>4.0</td><td>ahead / 73 ms</td>
+  <td>−0.63</td><td>−0.33</td><td>12,268</td>
+</tr>
+<tr>
+  <th scope="row">Flat (Bypass)</th>
+  <td>bypass</td>
+  <td>0.0</td><td>0.0</td><td>0.0</td>
+  <td>0.0 <span class="dim">(0.0)</span></td><td>0.0</td><td>0.0</td>
+  <td>5.3 → 5.3</td><td>7.2 → 7.2</td>
+  <td>0.0</td><td>— / —</td>
+  <td>0.00</td><td>0.00</td><td>0</td>
+</tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Audit findings</h2>
+  <ul class="findings">
+<li><span class="st st-Fixed">Fixed</span><strong>Gain-reduction meters read the stage the audio actually goes through</strong><p>With AUTO off the leveler meter showed the unrouted compressor&#39;s reduction, and when a worklet failed to load the meters read the missing stage. bridge.js now picks each reading exactly as applyRouting routes the audio (appliedReductions). Meters only; no change to the sound. Regression tests cover every routing and fallback.</p></li>
+<li><span class="st st-Documented">Documented</span><strong>Fast limiter lets bass-heavy presets hit the clean ceiling</strong><p>Chrome&#39;s compressor adds +0.18 dB of makeup and passes 1/20 of the overshoot, so inputs above about +2 dBFS come out above 0 dBFS; the clean ceiling then flattens them at −0.31 dBFS. 25/25 presets do this on the explosion or torture tests (worst +2.26 dBFS into the ceiling). Look-ahead (the startup setting) never does. Not changed here: the bridge copies the extension&#39;s DSP exactly; the simplest remedy is keeping Look-ahead for films.</p></li>
+<li><span class="st st-Documented">Documented</span><strong>The 20 Hz high-pass has a +1.7 dB bump at about 26 Hz</strong><p>Chrome reads a high-pass Q in dB, so the spec&#39;s 0.707 acts like a linear Q of 1.09 rather than a flat Butterworth (which would need Q = −3.01 dB). It adds up to 1.7 dB of deep sub-bass under every HPF preset. Left as is: changing it would alter tuned presets.</p></li>
+<li><span class="st st-Documented">Documented</span><strong>AUTO adds +2.86 dB of makeup gain</strong><p>Chrome&#39;s compressor applies automatic makeup, so AUTO lifts quiet passages as well as turning loud ones down: whispers come up about 6 dB instead of 3 dB. Good for dialogue; it also lifts room tone.</p></li>
+<li><span class="st st-Documented">Documented</span><strong>MATCH&#39;s loudness filter is a close copy of BS.1770, not exact</strong><p>The loudness-match worklet builds K-weighting with RBJ cookbook formulas, which moves its shelf up about 12%: up to 0.49 dB off near 1.6 kHz. Both sides of the comparison use it, so the trim differs from a true BS.1770 meter by at most 0.05 dB across all presets.</p></li>
+<li><span class="st st-Verified">Verified</span><strong>Look-ahead limiter: no sample over its ceiling</strong><p>Spikes 40 dB over, full-scale square waves, DC steps and Nyquist bursts all stay within 0.01 dB of 0.93 (−0.63 dBFS) at 44.1, 48 and 96 kHz, with a straight 5 ms ramp, and it keeps working past 2^31 samples. Its newest smoothing term can trail by one sample, worth about one part in a million: negligible.</p></li>
+<li><span class="st st-Verified">Verified</span><strong>Bass-only leveler: flat crossover, cuts only the bass</strong><p>The 150 Hz Linkwitz-Riley split sums flat within 0.05 dB, a loud 50 Hz comes down while 1 kHz is untouched, and it never adds gain.</p></li>
+  </ul>
+</section>
+
+<footer>
+  <p>How this was made: tools/benchmark-dialogue-clarity.mjs renders seeded synthetic test sounds through bridge.js's own wireGraph() and the real dynamics.worklet.js (tools/dsp/sim.mjs models Chrome's filters, compressor and wave shaper). Loudness follows ITU-R BS.1770 and EBU Tech 3342; true peak is 4× oversampled. The same checks run in npm test (tests/dsp-calibration.mjs).</p>
+  <p>Numbers: dialogue-clarity-benchmark.json beside this file. Synthetic sounds are stand-ins, not film audio; the calibration section compares against a real session.</p>
+</footer>
+</main>
+<div id="tip" role="tooltip"></div>
+<script id="chart-data" type="application/json">{"srr":[{"label":"Flat (Bypass)","value":0,"eq":0},{"label":"what","value":-0.14,"eq":-0.51},{"label":"Audiophile+MoreBass+Auto+MaxMid","value":-1.38,"eq":-1.66},{"label":"Audiophile Clean (Flat Bass)","value":-1.95,"eq":-1.95},{"label":"Late Night Movies & Dialogue","value":-2.52,"eq":-2.79},{"label":"Acoustic & Live","value":-2.86,"eq":-2.82},{"label":"Punchy Bass & Clarity","value":-4.24,"eq":-4.58},{"label":"Clean DJ (Anti-Distortion)","value":-4.24,"eq":-4.57},{"label":"Audiophile+MoreBass+Auto","value":-4.26,"eq":-4.59},{"label":"maxBass1","value":-4.38,"eq":-4.73},{"label":"Audiophile+MoreBass","value":-4.6,"eq":-4.59},{"label":"Club / Festival Bangers","value":-5.7,"eq":-6.12},{"label":"Audiophile+MoreBass+Auto(evenmorebass)","value":-5.95,"eq":-6.34},{"label":"8-0.5-1.5","value":-6.78,"eq":-7.21},{"label":"Deep Sub-Bass (Dub/Trap)","value":-7.27,"eq":-7.72},{"label":"Audiophile+MoreBass+Auto+MaxMid2","value":-7.41,"eq":-7.77},{"label":"801","value":-7.43,"eq":-7.47},{"label":"maxBass2","value":-7.6,"eq":-8.08},{"label":"max-max-0","value":-8.18,"eq":-8.62},{"label":"9-0.5-1.5-no-yes","value":-8.45,"eq":-8.55},{"label":"8,-3,-3","value":-8.55,"eq":-9},{"label":"max-max-0-auto","value":-8.7,"eq":-9.46},{"label":"weird,-.5,12,0,0","value":-10.29,"eq":-10.95},{"label":"maxBass3","value":-10.3,"eq":-11.08},{"label":"maxBass4","value":-11.11,"eq":-11.64},{"label":"weird,-1,14,-1,-4","value":-12.46,"eq":-13.26}],"lift":[{"label":"Audiophile+MoreBass+Auto+MaxMid","values":{"dialogue":4.55,"presence":5.39,"whisper":6.11}},{"label":"max-max-0-auto","values":{"dialogue":4.54,"presence":5.3,"whisper":6.08}},{"label":"Late Night Movies & Dialogue","values":{"dialogue":3.4,"presence":3.8,"whisper":4.43}},{"label":"maxBass3","values":{"dialogue":3.37,"presence":3.71,"whisper":4.45}},{"label":"what","values":{"dialogue":3.24,"presence":3.2,"whisper":3.87}},{"label":"max-max-0","values":{"dialogue":3.15,"presence":3.95,"whisper":3.23}},{"label":"Audiophile+MoreBass+Auto+MaxMid2","values":{"dialogue":3.14,"presence":3.95,"whisper":3.23}},{"label":"Club / Festival Bangers","values":{"dialogue":2.98,"presence":3.27,"whisper":4}},{"label":"maxBass1","values":{"dialogue":2.96,"presence":3.23,"whisper":3.9}},{"label":"Punchy Bass & Clarity","values":{"dialogue":2.78,"presence":2.99,"whisper":3.68}},{"label":"Clean DJ (Anti-Distortion)","values":{"dialogue":2.59,"presence":2.74,"whisper":3.46}},{"label":"8-0.5-1.5","values":{"dialogue":2.38,"presence":2.44,"whisper":3.17}},{"label":"Audiophile+MoreBass+Auto(evenmorebass)","values":{"dialogue":2.38,"presence":2.44,"whisper":3.17}},{"label":"maxBass2","values":{"dialogue":2.38,"presence":2.43,"whisper":3.17}},{"label":"Audiophile+MoreBass+Auto","values":{"dialogue":2.37,"presence":2.45,"whisper":3.17}},{"label":"weird,-.5,12,0,0","values":{"dialogue":2.2,"presence":2.13,"whisper":2.88}},{"label":"Deep Sub-Bass (Dub/Trap)","values":{"dialogue":2.19,"presence":2.17,"whisper":2.91}},{"label":"weird,-1,14,-1,-4","values":{"dialogue":1.84,"presence":1.52,"whisper":2.24}},{"label":"maxBass4","values":{"dialogue":1.09,"presence":1.25,"whisper":1.01}},{"label":"8,-3,-3","values":{"dialogue":1.05,"presence":0.55,"whisper":1.37}},{"label":"Acoustic & Live","values":{"dialogue":1.03,"presence":1.32,"whisper":1.12}},{"label":"Audiophile+MoreBass","values":{"dialogue":0.29,"presence":0.34,"whisper":0.31}},{"label":"Audiophile Clean (Flat Bass)","values":{"dialogue":0.27,"presence":0.34,"whisper":0.3}},{"label":"801","values":{"dialogue":0.08,"presence":0.03,"whisper":0.05}},{"label":"Flat (Bypass)","values":{"dialogue":0,"presence":0,"whisper":0}},{"label":"9-0.5-1.5-no-yes","values":{"dialogue":-0.14,"presence":-0.26,"whisper":-0.16}}],"lra":[{"label":"Audiophile+MoreBass+Auto+MaxMid","value":-1.87,"from":5.29,"to":3.42},{"label":"max-max-0-auto","value":-1.56,"from":5.29,"to":3.73},{"label":"what","value":-1.16,"from":5.29,"to":4.13},{"label":"Late Night Movies & Dialogue","value":-0.86,"from":5.29,"to":4.43},{"label":"maxBass1","value":-0.45,"from":5.29,"to":4.83},{"label":"maxBass3","value":-0.32,"from":5.29,"to":4.97},{"label":"Punchy Bass & Clarity","value":-0.06,"from":5.29,"to":5.23},{"label":"Flat (Bypass)","value":0,"from":5.29,"to":5.29},{"label":"Audiophile+MoreBass+Auto","value":0.03,"from":5.29,"to":5.32},{"label":"Audiophile+MoreBass+Auto+MaxMid2","value":0.2,"from":5.29,"to":5.49},{"label":"Clean DJ (Anti-Distortion)","value":0.24,"from":5.29,"to":5.53},{"label":"max-max-0","value":0.25,"from":5.29,"to":5.54},{"label":"Audiophile+MoreBass+Auto(evenmorebass)","value":0.28,"from":5.29,"to":5.57},{"label":"Club / Festival Bangers","value":0.3,"from":5.29,"to":5.59},{"label":"8-0.5-1.5","value":0.39,"from":5.29,"to":5.68},{"label":"maxBass2","value":0.46,"from":5.29,"to":5.75},{"label":"Deep Sub-Bass (Dub/Trap)","value":0.57,"from":5.29,"to":5.86},{"label":"weird,-.5,12,0,0","value":0.71,"from":5.29,"to":6},{"label":"Audiophile Clean (Flat Bass)","value":1.03,"from":5.29,"to":6.32},{"label":"8,-3,-3","value":1.18,"from":5.29,"to":6.47},{"label":"weird,-1,14,-1,-4","value":1.18,"from":5.29,"to":6.47},{"label":"Acoustic & Live","value":1.5,"from":5.29,"to":6.79},{"label":"Audiophile+MoreBass","value":1.91,"from":5.29,"to":7.19},{"label":"maxBass4","value":2.23,"from":5.29,"to":7.52},{"label":"801","value":2.66,"from":5.29,"to":7.95},{"label":"9-0.5-1.5-no-yes","value":3.03,"from":5.29,"to":8.32}],"explosion":{"level":[{"name":"Input","points":[[0.01,-300],[0.03,-300],[0.05,-300],[0.07,-300],[0.09,-300],[0.11,-300],[0.13,-300],[0.15,-300],[0.17,-300],[0.19,-300],[0.21,-300],[0.23,-300],[0.25,-300],[0.27,-300],[0.29,-300],[0.31,-300],[0.33,-300],[0.35,-300],[0.37,-300],[0.39,-300],[0.41,-300],[0.43,-300],[0.45,-300],[0.47,-300],[0.49,-300],[0.51,-33.72],[0.53,-27.88],[0.55,-23.08],[0.57,-19.91],[0.59,-18.46],[0.61,-17.91],[0.63,-18.01],[0.65,-19.21],[0.67,-21.79],[0.69,-25.73],[0.71,-29.06],[0.73,-34.19],[0.75,-35.23],[0.77,-30.67],[0.79,-24.99],[0.81,-22.03],[0.83,-19.4],[0.85,-17.22],[0.87,-14.59],[0.89,-12.61],[0.91,-13.57],[0.93,-15.56],[0.95,-15.32],[0.97,-17.46],[0.99,-20.2],[1.01,-21.72],[1.03,-25.42],[1.05,-30.5],[1.07,-35.41],[1.09,-37.11],[1.11,-35.14],[1.13,-25.79],[1.15,-18.06],[1.17,-15.1],[1.19,-14.79],[1.21,-14.68],[1.23,-17.75],[1.25,-25.01],[1.27,-34.2],[1.29,-35.07],[1.31,-32.4],[1.33,-27.24],[1.35,-24.19],[1.37,-22.03],[1.39,-21.47],[1.41,-19.72],[1.43,-19.37],[1.45,-20.03],[1.47,-18.97],[1.49,-21.04],[1.51,-20.83],[1.53,-22.74],[1.55,-25.01],[1.57,-27.36],[1.59,-30.87],[1.61,-35.61],[1.63,-35.66],[1.65,-33.02],[1.67,-26.6],[1.69,-21.78],[1.71,-18.17],[1.73,-16.75],[1.75,-15.59],[1.77,-16.74],[1.79,-19.97],[1.81,-25.74],[1.83,-32.77],[1.85,-36.81],[1.87,-36.35],[1.89,-29.87],[1.91,-24.68],[1.93,-21.13],[1.95,-18.84],[1.97,-17.19],[1.99,-17.03],[2.01,-18.74],[2.03,-20.23],[2.05,-24.79],[2.07,-31.84],[2.09,-32.95],[2.11,-32.68],[2.13,-28.53],[2.15,-23.52],[2.17,-19.09],[2.19,-15.7],[2.21,-15.36],[2.23,-16.71],[2.25,-15.49],[2.27,-17.01],[2.29,-19.44],[2.31,-20.53],[2.33,-22.51],[2.35,-26.53],[2.37,-31.47],[2.39,-36.35],[2.41,-37.46],[2.43,-31.4],[2.45,-23.9],[2.47,-19.89],[2.49,-15.95],[2.51,-8.61],[2.53,-6.99],[2.55,-7.89],[2.57,-7.19],[2.59,-8.98],[2.61,-11.69],[2.63,-11.73],[2.65,-8.4],[2.67,-10.65],[2.69,-8.46],[2.71,-14.87],[2.73,-10.68],[2.75,-10.96],[2.77,-10.13],[2.79,-11.95],[2.81,-14.41],[2.83,-12.81],[2.85,-13.5],[2.87,-13.05],[2.89,-12.09],[2.91,-11.96],[2.93,-13.85],[2.95,-14.81],[2.97,-17.19],[2.99,-18.95],[3.01,-16.65],[3.03,-16.14],[3.05,-14.48],[3.07,-23.01],[3.09,-16.22],[3.11,-14.28],[3.13,-22.67],[3.15,-15.27],[3.17,-15.51],[3.19,-20.79],[3.21,-21.15],[3.23,-21.85],[3.25,-19.18],[3.27,-16.89],[3.29,-22.26],[3.31,-21.19],[3.33,-18.08],[3.35,-19.65],[3.37,-22.25],[3.39,-22.9],[3.41,-24.43],[3.43,-21.85],[3.45,-18.27],[3.47,-25.59],[3.49,-26.18],[3.51,-24.34],[3.53,-27.14],[3.55,-21.5],[3.57,-24.67],[3.59,-23.31],[3.61,-22.92],[3.63,-23.92],[3.65,-27.99],[3.67,-26.91],[3.69,-28.29],[3.71,-27.62],[3.73,-27.27],[3.75,-29.21],[3.77,-28.71],[3.79,-25.85],[3.81,-30.97],[3.83,-29.7],[3.85,-28.85],[3.87,-25.72],[3.89,-32.53],[3.91,-29],[3.93,-30.57],[3.95,-30.25],[3.97,-31.35],[3.99,-29.18],[4.01,-32.67],[4.03,-31.18],[4.05,-26.34],[4.07,-23.5],[4.09,-21.3],[4.11,-19.79],[4.13,-18.68],[4.15,-17.98],[4.17,-18.34],[4.19,-18.56],[4.21,-17.07],[4.23,-17.77],[4.25,-19.58],[4.27,-20.09],[4.29,-21.76],[4.31,-26.76],[4.33,-31.75],[4.35,-34.23],[4.37,-32.43],[4.39,-22.8],[4.41,-17.84],[4.43,-16],[4.45,-13.54],[4.47,-14.77],[4.49,-17],[4.51,-19.37],[4.53,-25.3],[4.55,-34.99],[4.57,-38.2],[4.59,-34.97],[4.61,-28.18],[4.63,-23.75],[4.65,-18.55],[4.67,-16.4],[4.69,-15.71],[4.71,-13.41],[4.73,-12.98],[4.75,-13.72],[4.77,-15.65],[4.79,-18.95],[4.81,-23.1],[4.83,-27.22],[4.85,-34.69],[4.87,-36.3],[4.89,-32.74],[4.91,-25.78],[4.93,-22.12],[4.95,-18.99],[4.97,-18.79],[4.99,-18.52],[5.01,-20.41],[5.03,-22.9],[5.05,-28.81],[5.07,-35.58],[5.09,-36.27],[5.11,-33.3],[5.13,-24.92],[5.15,-20.78],[5.17,-19.23],[5.19,-19.28],[5.21,-20.16],[5.23,-22.44],[5.25,-26.88],[5.27,-34.45],[5.29,-36.43],[5.31,-33.92],[5.33,-27.92],[5.35,-24.02],[5.37,-21.69],[5.39,-19.77],[5.41,-18.07],[5.43,-16.85],[5.45,-15.77],[5.47,-14.77],[5.49,-14.63],[5.51,-15.68],[5.53,-15.54],[5.55,-17.63],[5.57,-20.58],[5.59,-22.65],[5.61,-28.11],[5.63,-34.44],[5.65,-34.46],[5.67,-26.88],[5.69,-18.92],[5.71,-15.95],[5.73,-15.41],[5.75,-13.46],[5.77,-14.13],[5.79,-17.13],[5.81,-18.32],[5.83,-22.2],[5.85,-28.8],[5.87,-36.38],[5.89,-36.85],[5.91,-31.84],[5.93,-24.15],[5.95,-19.11],[5.97,-17.97],[5.99,-16.51],[6.01,-15.54],[6.03,-18.22],[6.05,-23.27],[6.07,-30.82],[6.09,-33.37],[6.11,-32.7],[6.13,-26.09],[6.15,-20.81],[6.17,-18.95],[6.19,-17.81],[6.21,-18.63],[6.23,-19.86],[6.25,-22.04],[6.27,-25.68],[6.29,-32.3],[6.31,-37.71],[6.33,-38.14],[6.35,-31.02],[6.37,-24.21],[6.39,-20.02],[6.41,-19.54],[6.43,-19.37],[6.45,-21.8],[6.47,-27.54],[6.49,-35.87],[6.51,-36.55],[6.53,-31.06],[6.55,-23.39],[6.57,-19.68],[6.59,-17.62],[6.61,-17.36],[6.63,-18.8],[6.65,-22.37],[6.67,-27.85],[6.69,-34.98],[6.71,-36.49],[6.73,-32.88],[6.75,-26.56],[6.77,-22.41],[6.79,-20.22],[6.81,-18.17],[6.83,-18.42],[6.85,-18.1],[6.87,-21.16],[6.89,-25.37],[6.91,-30.47],[6.93,-34.11],[6.95,-33.77],[6.97,-28.94],[6.99,-24.63]]},{"name":"Output","points":[[0.01,-300],[0.03,-300],[0.05,-300],[0.07,-300],[0.09,-300],[0.11,-300],[0.13,-300],[0.15,-300],[0.17,-300],[0.19,-300],[0.21,-300],[0.23,-300],[0.25,-300],[0.27,-300],[0.29,-300],[0.31,-300],[0.33,-300],[0.35,-300],[0.37,-300],[0.39,-300],[0.41,-300],[0.43,-300],[0.45,-300],[0.47,-300],[0.49,-300],[0.51,-33.58],[0.53,-26.17],[0.55,-20.56],[0.57,-16.76],[0.59,-14.84],[0.61,-13.95],[0.63,-13.99],[0.65,-14.81],[0.67,-17.41],[0.69,-21.26],[0.71,-24.92],[0.73,-30.44],[0.75,-32.83],[0.77,-29.68],[0.79,-23.43],[0.81,-20.2],[0.83,-17.08],[0.85,-14.77],[0.87,-12.26],[0.89,-10.37],[0.91,-10.49],[0.93,-12.28],[0.95,-11.8],[0.97,-13.48],[0.99,-15.98],[1.01,-17.14],[1.03,-20.51],[1.05,-25.28],[1.07,-30.34],[1.09,-33.72],[1.11,-32.95],[1.13,-25.33],[1.15,-17.13],[1.17,-12.73],[1.19,-12.82],[1.21,-12.96],[1.23,-15.05],[1.25,-21.05],[1.27,-31.3],[1.29,-33.05],[1.31,-31.24],[1.33,-25.65],[1.35,-22.44],[1.37,-19.52],[1.39,-17.33],[1.41,-16.04],[1.43,-15.83],[1.45,-14.25],[1.47,-15.19],[1.49,-15.12],[1.51,-17.09],[1.53,-17.51],[1.55,-20.88],[1.57,-23.47],[1.59,-26.8],[1.61,-32.24],[1.63,-33.77],[1.65,-33.45],[1.67,-25.99],[1.69,-20.43],[1.71,-17.82],[1.73,-15.02],[1.75,-13.87],[1.77,-14.52],[1.79,-17.04],[1.81,-21.27],[1.83,-27.79],[1.85,-33.34],[1.87,-33.48],[1.89,-27.57],[1.91,-21.69],[1.93,-17.32],[1.95,-14.57],[1.97,-13.32],[1.99,-12.96],[2.01,-14.66],[2.03,-16.46],[2.05,-20.14],[2.07,-26.93],[2.09,-30.79],[2.11,-30.63],[2.13,-27.45],[2.15,-22.47],[2.17,-18.07],[2.19,-14.42],[2.21,-13.22],[2.23,-14.27],[2.25,-13.05],[2.27,-13.21],[2.29,-15.93],[2.31,-16.41],[2.33,-18.01],[2.35,-21.59],[2.37,-26.17],[2.39,-31.66],[2.41,-33.51],[2.43,-31.1],[2.45,-22.15],[2.47,-18.05],[2.49,-14.64],[2.51,-7.26],[2.53,-6.4],[2.55,-3.81],[2.57,-6.96],[2.59,-4.94],[2.61,-14.55],[2.63,-9.45],[2.65,-5.81],[2.67,-6.82],[2.69,-6.51],[2.71,-11.01],[2.73,-6.94],[2.75,-8.13],[2.77,-4.87],[2.79,-7.1],[2.81,-7.42],[2.83,-9.86],[2.85,-6.58],[2.87,-5.01],[2.89,-6.91],[2.91,-5.08],[2.93,-8.1],[2.95,-8.61],[2.97,-7.61],[2.99,-9.99],[3.01,-11.03],[3.03,-8.28],[3.05,-5.34],[3.07,-12.52],[3.09,-9.05],[3.11,-6.45],[3.13,-7.87],[3.15,-9.17],[3.17,-4.96],[3.19,-7.01],[3.21,-12.5],[3.23,-11.5],[3.25,-11.22],[3.27,-6.93],[3.29,-9.47],[3.31,-12.25],[3.33,-14.34],[3.35,-6.82],[3.37,-11.66],[3.39,-10.32],[3.41,-15.44],[3.43,-13.48],[3.45,-8.49],[3.47,-5.82],[3.49,-16.35],[3.51,-14.09],[3.53,-16.41],[3.55,-10.21],[3.57,-13.84],[3.59,-11.12],[3.61,-10.07],[3.63,-11.33],[3.65,-14.78],[3.67,-15.45],[3.69,-14.08],[3.71,-19.01],[3.73,-17.4],[3.75,-15.62],[3.77,-17.39],[3.79,-16.09],[3.81,-19.08],[3.83,-17.07],[3.85,-16.78],[3.87,-15.22],[3.89,-15.08],[3.91,-19.73],[3.93,-20.25],[3.95,-18.32],[3.97,-18.65],[3.99,-20.36],[4.01,-21.2],[4.03,-26.07],[4.05,-23.7],[4.07,-20.46],[4.09,-17.8],[4.11,-16.19],[4.13,-14.91],[4.15,-14.11],[4.17,-14.63],[4.19,-15.27],[4.21,-14.37],[4.23,-14.43],[4.25,-16.8],[4.27,-17.5],[4.29,-18.7],[4.31,-23.14],[4.33,-27.58],[4.35,-31.15],[4.37,-30.69],[4.39,-22.51],[4.41,-15.84],[4.43,-13.48],[4.45,-10.54],[4.47,-10.75],[4.49,-12.77],[4.51,-14.61],[4.53,-19.59],[4.55,-28.68],[4.57,-34.52],[4.59,-33.03],[4.61,-26.09],[4.63,-21.73],[4.65,-17.24],[4.67,-14.12],[4.69,-13.8],[4.71,-12.2],[4.73,-11.34],[4.75,-11.87],[4.77,-13.38],[4.79,-15.91],[4.81,-19.79],[4.83,-23.98],[4.85,-30.82],[4.87,-32.64],[4.89,-31.03],[4.91,-23.57],[4.93,-17.82],[4.95,-15.52],[4.97,-13.39],[4.99,-14.31],[5.01,-15.22],[5.03,-18.03],[5.05,-23],[5.07,-30.82],[5.09,-33.78],[5.11,-32.01],[5.13,-24.78],[5.15,-19.51],[5.17,-17.74],[5.19,-17.32],[5.21,-18.21],[5.23,-20],[5.25,-23.87],[5.27,-30.71],[5.29,-34.37],[5.31,-32.89],[5.33,-26.19],[5.35,-21.48],[5.37,-18.47],[5.39,-16.32],[5.41,-14.26],[5.43,-12.83],[5.45,-11.5],[5.47,-10.83],[5.49,-10.49],[5.51,-11.63],[5.53,-12.22],[5.55,-13.78],[5.57,-16.91],[5.59,-19.34],[5.61,-24.38],[5.63,-31.19],[5.65,-32.65],[5.67,-27.26],[5.69,-18.5],[5.71,-14.34],[5.73,-13.36],[5.75,-11.06],[5.77,-10.59],[5.79,-13.42],[5.81,-14.19],[5.83,-17],[5.85,-22.9],[5.87,-31.49],[5.89,-32.89],[5.91,-29.95],[5.93,-23.23],[5.95,-16.83],[5.97,-15.43],[5.99,-14.65],[6.01,-13.19],[6.03,-15.4],[6.05,-19.36],[6.07,-26.49],[6.09,-30.85],[6.11,-30.82],[6.13,-25.06],[6.15,-18.79],[6.17,-16.32],[6.19,-14.34],[6.21,-14.84],[6.23,-15.31],[6.25,-17.31],[6.27,-20.84],[6.29,-26.01],[6.31,-33.1],[6.33,-34.48],[6.35,-30.45],[6.37,-22.32],[6.39,-18.27],[6.41,-16.94],[6.43,-17.27],[6.45,-19.54],[6.47,-23.84],[6.49,-32.47],[6.51,-34.87],[6.53,-31.55],[6.55,-23.11],[6.57,-17.73],[6.59,-15.88],[6.61,-14.01],[6.63,-14.88],[6.65,-17.35],[6.67,-21.77],[6.69,-29.55],[6.71,-31.58],[6.73,-29.94],[6.75,-23.15],[6.77,-19.03],[6.79,-16.75],[6.81,-15],[6.83,-15.23],[6.85,-15.77],[6.87,-17.84],[6.89,-22.52],[6.91,-27.5],[6.93,-32.33],[6.95,-32.2],[6.97,-28.81],[6.99,-23.58]]}],"reduction":[{"name":"Gain reduction","points":[[0.005,0],[0.011,0],[0.016,0],[0.021,0],[0.027,0],[0.032,0],[0.037,0],[0.043,0],[0.048,0],[0.053,0],[0.059,0],[0.064,0],[0.069,0],[0.075,0],[0.08,0],[0.085,0],[0.091,0],[0.096,0],[0.101,0],[0.107,0],[0.112,0],[0.117,0],[0.123,0],[0.128,0],[0.133,0],[0.139,0],[0.144,0],[0.149,0],[0.155,0],[0.16,0],[0.165,0],[0.171,0],[0.176,0],[0.181,0],[0.187,0],[0.192,0],[0.197,0],[0.203,0],[0.208,0],[0.213,0],[0.219,0],[0.224,0],[0.229,0],[0.235,0],[0.24,0],[0.245,0],[0.251,0],[0.256,0],[0.261,0],[0.267,0],[0.272,0],[0.277,0],[0.283,0],[0.288,0],[0.293,0],[0.299,0],[0.304,0],[0.309,0],[0.315,0],[0.32,0],[0.325,0],[0.331,0],[0.336,0],[0.341,0],[0.347,0],[0.352,0],[0.357,0],[0.363,0],[0.368,0],[0.373,0],[0.379,0],[0.384,0],[0.389,0],[0.395,0],[0.4,0],[0.405,0],[0.411,0],[0.416,0],[0.421,0],[0.427,0],[0.432,0],[0.437,0],[0.443,0],[0.448,0],[0.453,0],[0.459,0],[0.464,0],[0.469,0],[0.475,0],[0.48,0],[0.485,0],[0.491,0],[0.496,0],[0.501,0],[0.507,0],[0.512,0],[0.517,0],[0.523,0],[0.528,0],[0.533,0],[0.539,0],[0.544,0],[0.549,0],[0.555,0],[0.56,0],[0.565,0],[0.571,0],[0.576,0],[0.581,0],[0.587,0],[0.592,0],[0.597,0],[0.603,0],[0.608,0],[0.613,0],[0.619,0],[0.624,0],[0.629,0],[0.635,0],[0.64,0],[0.645,0],[0.651,0],[0.656,0],[0.661,0],[0.667,0],[0.672,0],[0.677,0],[0.683,0],[0.688,0],[0.693,0],[0.699,0],[0.704,0],[0.709,0],[0.715,0],[0.72,0],[0.725,0],[0.731,0],[0.736,0],[0.741,0],[0.747,0],[0.752,0],[0.757,0],[0.763,0],[0.768,0],[0.773,0],[0.779,0],[0.784,0],[0.789,0],[0.795,0],[0.8,0],[0.805,0],[0.811,0],[0.816,0],[0.821,0],[0.827,0],[0.832,0],[0.837,0],[0.843,0],[0.848,0],[0.853,0],[0.859,0],[0.864,0],[0.869,0],[0.875,0],[0.88,0],[0.885,0],[0.891,0],[0.896,0],[0.901,0],[0.907,0],[0.912,0],[0.917,0],[0.923,0],[0.928,0],[0.933,0],[0.939,0],[0.944,0],[0.949,0],[0.955,0],[0.96,0],[0.965,0],[0.971,0],[0.976,0],[0.981,0],[0.987,0],[0.992,0],[0.997,0],[1.003,0],[1.008,0],[1.013,0],[1.019,0],[1.024,0],[1.029,0],[1.035,0],[1.04,0],[1.045,0],[1.051,0],[1.056,0],[1.061,0],[1.067,0],[1.072,0],[1.077,0],[1.083,0],[1.088,0],[1.093,0],[1.099,0],[1.104,0],[1.109,0],[1.115,0],[1.12,0],[1.125,0],[1.131,0],[1.136,0],[1.141,0],[1.147,0],[1.152,0],[1.157,0],[1.163,0],[1.168,0],[1.173,0],[1.179,0],[1.184,0],[1.189,0],[1.195,0],[1.2,0],[1.205,0],[1.211,0],[1.216,0],[1.221,0],[1.227,0],[1.232,0],[1.237,0],[1.243,0],[1.248,0],[1.253,0],[1.259,0],[1.264,0],[1.269,0],[1.275,0],[1.28,0],[1.285,0],[1.291,0],[1.296,0],[1.301,0],[1.307,0],[1.312,0],[1.317,0],[1.323,0],[1.328,0],[1.333,0],[1.339,0],[1.344,0],[1.349,0],[1.355,0],[1.36,0],[1.365,0],[1.371,0],[1.376,0],[1.381,0],[1.387,0],[1.392,0],[1.397,0],[1.403,0],[1.408,0],[1.413,0],[1.419,0],[1.424,0],[1.429,0],[1.435,0],[1.44,0],[1.445,0],[1.451,0],[1.456,0],[1.461,0],[1.467,0],[1.472,0],[1.477,0],[1.483,0],[1.488,0],[1.493,0],[1.499,0],[1.504,0],[1.509,0],[1.515,0],[1.52,0],[1.525,0],[1.531,0],[1.536,0],[1.541,0],[1.547,0],[1.552,0],[1.557,0],[1.563,0],[1.568,0],[1.573,0],[1.579,0],[1.584,0],[1.589,0],[1.595,0],[1.6,0],[1.605,0],[1.611,0],[1.616,0],[1.621,0],[1.627,0],[1.632,0],[1.637,0],[1.643,0],[1.648,0],[1.653,0],[1.659,0],[1.664,0],[1.669,0],[1.675,0],[1.68,0],[1.685,0],[1.691,0],[1.696,0],[1.701,0],[1.707,0],[1.712,0],[1.717,0],[1.723,0],[1.728,0],[1.733,0],[1.739,0],[1.744,0],[1.749,0],[1.755,0],[1.76,0],[1.765,0],[1.771,0],[1.776,0],[1.781,0],[1.787,0],[1.792,0],[1.797,0],[1.803,0],[1.808,0],[1.813,0],[1.819,0],[1.824,0],[1.829,0],[1.835,0],[1.84,0],[1.845,0],[1.851,0],[1.856,0],[1.861,0],[1.867,0],[1.872,0],[1.877,0],[1.883,0],[1.888,0],[1.893,0],[1.899,0],[1.904,0],[1.909,0],[1.915,0],[1.92,0],[1.925,0],[1.931,0],[1.936,0],[1.941,0],[1.947,0],[1.952,0],[1.957,0],[1.963,0],[1.968,0],[1.973,0],[1.979,0],[1.984,0],[1.989,0],[1.995,0],[2,0],[2.005,0],[2.011,0],[2.016,0],[2.021,0],[2.027,0],[2.032,0],[2.037,0],[2.043,0],[2.048,0],[2.053,0],[2.059,0],[2.064,0],[2.069,0],[2.075,0],[2.08,0],[2.085,0],[2.091,0],[2.096,0],[2.101,0],[2.107,0],[2.112,0],[2.117,0],[2.123,0],[2.128,0],[2.133,0],[2.139,0],[2.144,0],[2.149,0],[2.155,0],[2.16,0],[2.165,0],[2.171,0],[2.176,0],[2.181,0],[2.187,0],[2.192,0],[2.197,0],[2.203,0],[2.208,0],[2.213,0],[2.219,0],[2.224,0],[2.229,0],[2.235,0],[2.24,0],[2.245,0],[2.251,0],[2.256,0],[2.261,0],[2.267,0],[2.272,0],[2.277,0],[2.283,0],[2.288,0],[2.293,0],[2.299,0],[2.304,0],[2.309,0],[2.315,0],[2.32,0],[2.325,0],[2.331,0],[2.336,0],[2.341,0],[2.347,0],[2.352,0],[2.357,0],[2.363,0],[2.368,0],[2.373,0],[2.379,0],[2.384,0],[2.389,0],[2.395,0],[2.4,0],[2.405,0],[2.411,0],[2.416,0],[2.421,0],[2.427,0],[2.432,0],[2.437,0],[2.443,0],[2.448,0],[2.453,0],[2.459,0],[2.464,0],[2.469,0],[2.475,0],[2.48,0],[2.485,0],[2.491,0],[2.496,0],[2.501,0],[2.507,0],[2.512,0],[2.517,9.16],[2.523,9.16],[2.528,9.16],[2.533,9.16],[2.539,9.59],[2.544,9.59],[2.549,9.59],[2.555,9.59],[2.56,11.28],[2.565,11.28],[2.571,11.28],[2.576,11.28],[2.581,10.72],[2.587,10.72],[2.592,10.72],[2.597,10.72],[2.603,10.7],[2.608,10.7],[2.613,10.7],[2.619,10.7],[2.624,9.02],[2.629,9.02],[2.635,9.02],[2.64,9.02],[2.645,9.95],[2.651,9.95],[2.656,9.95],[2.661,9.95],[2.667,9.95],[2.672,9.95],[2.677,9.95],[2.683,9.95],[2.688,8.75],[2.693,8.75],[2.699,8.75],[2.704,8.75],[2.709,7.63],[2.715,7.63],[2.72,7.63],[2.725,7.63],[2.731,6.35],[2.736,6.35],[2.741,6.35],[2.747,6.35],[2.752,5.22],[2.757,5.22],[2.763,5.22],[2.768,5.22],[2.773,6.07],[2.779,6.07],[2.784,6.07],[2.789,6.07],[2.795,7.49],[2.8,7.49],[2.805,7.49],[2.811,7.49],[2.816,7.1],[2.821,7.1],[2.827,7.1],[2.832,7.1],[2.837,5.51],[2.843,5.51],[2.848,5.51],[2.853,5.51],[2.859,4.23],[2.864,4.23],[2.869,4.23],[2.875,4.23],[2.88,3.3],[2.885,3.3],[2.891,3.3],[2.896,3.3],[2.901,7.11],[2.907,7.11],[2.912,7.11],[2.917,7.11],[2.923,7.24],[2.928,7.24],[2.933,7.24],[2.939,7.24],[2.944,5.98],[2.949,5.98],[2.955,5.98],[2.96,5.98],[2.965,4.65],[2.971,4.65],[2.976,4.65],[2.981,4.65],[2.987,4.29],[2.992,4.29],[2.997,4.29],[3.003,4.29],[3.008,3.19],[3.013,3.19],[3.019,3.19],[3.024,3.19],[3.029,2.33],[3.035,2.33],[3.04,2.33],[3.045,2.33],[3.051,1.88],[3.056,1.88],[3.061,1.88],[3.067,1.88],[3.072,1.4],[3.077,1.4],[3.083,1.4],[3.088,1.4],[3.093,1.09],[3.099,1.09],[3.104,1.09],[3.109,1.09],[3.115,3.24],[3.12,3.24],[3.125,3.24],[3.131,3.24],[3.136,3.06],[3.141,3.06],[3.147,3.06],[3.152,3.06],[3.157,3.2],[3.163,3.2],[3.168,3.2],[3.173,3.2],[3.179,3.34],[3.184,3.34],[3.189,3.34],[3.195,3.34],[3.2,3.24],[3.205,3.24],[3.211,3.24],[3.216,3.24],[3.221,2.39],[3.227,2.39],[3.232,2.39],[3.237,2.39],[3.243,1.77],[3.248,1.77],[3.253,1.77],[3.259,1.77],[3.264,1.32],[3.269,1.32],[3.275,1.32],[3.28,1.32],[3.285,0.99],[3.291,0.99],[3.296,0.99],[3.301,0.99],[3.307,0.75],[3.312,0.75],[3.317,0.75],[3.323,0.75],[3.328,0.57],[3.333,0.57],[3.339,0.57],[3.344,0.57],[3.349,0.43],[3.355,0.43],[3.36,0.43],[3.365,0.43],[3.371,0.33],[3.376,0.33],[3.381,0.33],[3.387,0.33],[3.392,0.25],[3.397,0.25],[3.403,0.25],[3.408,0.25],[3.413,0.19],[3.419,0.19],[3.424,0.19],[3.429,0.19],[3.435,0.15],[3.44,0.15],[3.445,0.15],[3.451,0.15],[3.456,0.11],[3.461,0.11],[3.467,0.11],[3.472,0.11],[3.477,0.09],[3.483,0.09],[3.488,0.09],[3.493,0.09],[3.499,0.07],[3.504,0.07],[3.509,0.07],[3.515,0.07],[3.52,0.05],[3.525,0.05],[3.531,0.05],[3.536,0.05],[3.541,0.04],[3.547,0.04],[3.552,0.04],[3.557,0.04],[3.563,0.03],[3.568,0.03],[3.573,0.03],[3.579,0.03],[3.584,0.02],[3.589,0.02],[3.595,0.02],[3.6,0.02],[3.605,0.02],[3.611,0.02],[3.616,0.02],[3.621,0.02],[3.627,0.01],[3.632,0.01],[3.637,0.01],[3.643,0.01],[3.648,0.01],[3.653,0.01],[3.659,0.01],[3.664,0.01],[3.669,0.01],[3.675,0.01],[3.68,0.01],[3.685,0.01],[3.691,0.01],[3.696,0.01],[3.701,0.01],[3.707,0.01],[3.712,0],[3.717,0],[3.723,0],[3.728,0],[3.733,0],[3.739,0],[3.744,0],[3.749,0],[3.755,0],[3.76,0],[3.765,0],[3.771,0],[3.776,0],[3.781,0],[3.787,0],[3.792,0],[3.797,0],[3.803,0],[3.808,0],[3.813,0],[3.819,0],[3.824,0],[3.829,0],[3.835,0],[3.84,0],[3.845,0],[3.851,0],[3.856,0],[3.861,0],[3.867,0],[3.872,0],[3.877,0],[3.883,0],[3.888,0],[3.893,0],[3.899,0],[3.904,0],[3.909,0],[3.915,0],[3.92,0],[3.925,0],[3.931,0],[3.936,0],[3.941,0],[3.947,0],[3.952,0],[3.957,0],[3.963,0],[3.968,0],[3.973,0],[3.979,0],[3.984,0],[3.989,0],[3.995,0],[4,0],[4.005,0],[4.011,0],[4.016,0],[4.021,0],[4.027,0],[4.032,0],[4.037,0],[4.043,0],[4.048,0],[4.053,0],[4.059,0],[4.064,0],[4.069,0],[4.075,0],[4.08,0],[4.085,0],[4.091,0],[4.096,0],[4.101,0],[4.107,0],[4.112,0],[4.117,0],[4.123,0],[4.128,0],[4.133,0],[4.139,0],[4.144,0],[4.149,0],[4.155,0],[4.16,0],[4.165,0],[4.171,0],[4.176,0],[4.181,0],[4.187,0],[4.192,0],[4.197,0],[4.203,0],[4.208,0],[4.213,0],[4.219,0],[4.224,0],[4.229,0],[4.235,0],[4.24,0],[4.245,0],[4.251,0],[4.256,0],[4.261,0],[4.267,0],[4.272,0],[4.277,0],[4.283,0],[4.288,0],[4.293,0],[4.299,0],[4.304,0],[4.309,0],[4.315,0],[4.32,0],[4.325,0],[4.331,0],[4.336,0],[4.341,0],[4.347,0],[4.352,0],[4.357,0],[4.363,0],[4.368,0],[4.373,0],[4.379,0],[4.384,0],[4.389,0],[4.395,0],[4.4,0],[4.405,0],[4.411,0],[4.416,0],[4.421,0],[4.427,0],[4.432,0],[4.437,0],[4.443,0],[4.448,0],[4.453,0],[4.459,0],[4.464,0],[4.469,0],[4.475,0],[4.48,0],[4.485,0],[4.491,0],[4.496,0],[4.501,0],[4.507,0],[4.512,0],[4.517,0],[4.523,0],[4.528,0],[4.533,0],[4.539,0],[4.544,0],[4.549,0],[4.555,0],[4.56,0],[4.565,0],[4.571,0],[4.576,0],[4.581,0],[4.587,0],[4.592,0],[4.597,0],[4.603,0],[4.608,0],[4.613,0],[4.619,0],[4.624,0],[4.629,0],[4.635,0],[4.64,0],[4.645,0],[4.651,0],[4.656,0],[4.661,0],[4.667,0],[4.672,0],[4.677,0],[4.683,0],[4.688,0],[4.693,0],[4.699,0],[4.704,0],[4.709,0],[4.715,0],[4.72,0],[4.725,0],[4.731,0],[4.736,0],[4.741,0],[4.747,0],[4.752,0],[4.757,0],[4.763,0],[4.768,0],[4.773,0],[4.779,0],[4.784,0],[4.789,0],[4.795,0],[4.8,0],[4.805,0],[4.811,0],[4.816,0],[4.821,0],[4.827,0],[4.832,0],[4.837,0],[4.843,0],[4.848,0],[4.853,0],[4.859,0],[4.864,0],[4.869,0],[4.875,0],[4.88,0],[4.885,0],[4.891,0],[4.896,0],[4.901,0],[4.907,0],[4.912,0],[4.917,0],[4.923,0],[4.928,0],[4.933,0],[4.939,0],[4.944,0],[4.949,0],[4.955,0],[4.96,0],[4.965,0],[4.971,0],[4.976,0],[4.981,0],[4.987,0],[4.992,0],[4.997,0],[5.003,0],[5.008,0],[5.013,0],[5.019,0],[5.024,0],[5.029,0],[5.035,0],[5.04,0],[5.045,0],[5.051,0],[5.056,0],[5.061,0],[5.067,0],[5.072,0],[5.077,0],[5.083,0],[5.088,0],[5.093,0],[5.099,0],[5.104,0],[5.109,0],[5.115,0],[5.12,0],[5.125,0],[5.131,0],[5.136,0],[5.141,0],[5.147,0],[5.152,0],[5.157,0],[5.163,0],[5.168,0],[5.173,0],[5.179,0],[5.184,0],[5.189,0],[5.195,0],[5.2,0],[5.205,0],[5.211,0],[5.216,0],[5.221,0],[5.227,0],[5.232,0],[5.237,0],[5.243,0],[5.248,0],[5.253,0],[5.259,0],[5.264,0],[5.269,0],[5.275,0],[5.28,0],[5.285,0],[5.291,0],[5.296,0],[5.301,0],[5.307,0],[5.312,0],[5.317,0],[5.323,0],[5.328,0],[5.333,0],[5.339,0],[5.344,0],[5.349,0],[5.355,0],[5.36,0],[5.365,0],[5.371,0],[5.376,0],[5.381,0],[5.387,0],[5.392,0],[5.397,0],[5.403,0],[5.408,0],[5.413,0],[5.419,0],[5.424,0],[5.429,0],[5.435,0],[5.44,0],[5.445,0],[5.451,0],[5.456,0],[5.461,0],[5.467,0],[5.472,0],[5.477,0],[5.483,0],[5.488,0],[5.493,0],[5.499,0],[5.504,0],[5.509,0],[5.515,0],[5.52,0],[5.525,0],[5.531,0],[5.536,0],[5.541,0],[5.547,0],[5.552,0],[5.557,0],[5.563,0],[5.568,0],[5.573,0],[5.579,0],[5.584,0],[5.589,0],[5.595,0],[5.6,0],[5.605,0],[5.611,0],[5.616,0],[5.621,0],[5.627,0],[5.632,0],[5.637,0],[5.643,0],[5.648,0],[5.653,0],[5.659,0],[5.664,0],[5.669,0],[5.675,0],[5.68,0],[5.685,0],[5.691,0],[5.696,0],[5.701,0],[5.707,0],[5.712,0],[5.717,0],[5.723,0],[5.728,0],[5.733,0],[5.739,0],[5.744,0],[5.749,0],[5.755,0],[5.76,0],[5.765,0],[5.771,0],[5.776,0],[5.781,0],[5.787,0],[5.792,0],[5.797,0],[5.803,0],[5.808,0],[5.813,0],[5.819,0],[5.824,0],[5.829,0],[5.835,0],[5.84,0],[5.845,0],[5.851,0],[5.856,0],[5.861,0],[5.867,0],[5.872,0],[5.877,0],[5.883,0],[5.888,0],[5.893,0],[5.899,0],[5.904,0],[5.909,0],[5.915,0],[5.92,0],[5.925,0],[5.931,0],[5.936,0],[5.941,0],[5.947,0],[5.952,0],[5.957,0],[5.963,0],[5.968,0],[5.973,0],[5.979,0],[5.984,0],[5.989,0],[5.995,0],[6,0],[6.005,0],[6.011,0],[6.016,0],[6.021,0],[6.027,0],[6.032,0],[6.037,0],[6.043,0],[6.048,0],[6.053,0],[6.059,0],[6.064,0],[6.069,0],[6.075,0],[6.08,0],[6.085,0],[6.091,0],[6.096,0],[6.101,0],[6.107,0],[6.112,0],[6.117,0],[6.123,0],[6.128,0],[6.133,0],[6.139,0],[6.144,0],[6.149,0],[6.155,0],[6.16,0],[6.165,0],[6.171,0],[6.176,0],[6.181,0],[6.187,0],[6.192,0],[6.197,0],[6.203,0],[6.208,0],[6.213,0],[6.219,0],[6.224,0],[6.229,0],[6.235,0],[6.24,0],[6.245,0],[6.251,0],[6.256,0],[6.261,0],[6.267,0],[6.272,0],[6.277,0],[6.283,0],[6.288,0],[6.293,0],[6.299,0],[6.304,0],[6.309,0],[6.315,0],[6.32,0],[6.325,0],[6.331,0],[6.336,0],[6.341,0],[6.347,0],[6.352,0],[6.357,0],[6.363,0],[6.368,0],[6.373,0],[6.379,0],[6.384,0],[6.389,0],[6.395,0],[6.4,0],[6.405,0],[6.411,0],[6.416,0],[6.421,0],[6.427,0],[6.432,0],[6.437,0],[6.443,0],[6.448,0],[6.453,0],[6.459,0],[6.464,0],[6.469,0],[6.475,0],[6.48,0],[6.485,0],[6.491,0],[6.496,0],[6.501,0],[6.507,0],[6.512,0],[6.517,0],[6.523,0],[6.528,0],[6.533,0],[6.539,0],[6.544,0],[6.549,0],[6.555,0],[6.56,0],[6.565,0],[6.571,0],[6.576,0],[6.581,0],[6.587,0],[6.592,0],[6.597,0],[6.603,0],[6.608,0],[6.613,0],[6.619,0],[6.624,0],[6.629,0],[6.635,0],[6.64,0],[6.645,0],[6.651,0],[6.656,0],[6.661,0],[6.667,0],[6.672,0],[6.677,0],[6.683,0],[6.688,0],[6.693,0],[6.699,0],[6.704,0],[6.709,0],[6.715,0],[6.72,0],[6.725,0],[6.731,0],[6.736,0],[6.741,0],[6.747,0],[6.752,0],[6.757,0],[6.763,0],[6.768,0],[6.773,0],[6.779,0],[6.784,0],[6.789,0],[6.795,0],[6.8,0],[6.805,0],[6.811,0],[6.816,0],[6.821,0],[6.827,0],[6.832,0],[6.837,0],[6.843,0],[6.848,0],[6.853,0],[6.859,0],[6.864,0],[6.869,0],[6.875,0],[6.88,0],[6.885,0],[6.891,0],[6.896,0],[6.901,0],[6.907,0],[6.912,0],[6.917,0],[6.923,0],[6.928,0],[6.933,0],[6.939,0],[6.944,0],[6.949,0],[6.955,0],[6.96,0],[6.965,0],[6.971,0],[6.976,0],[6.981,0],[6.987,0],[6.992,0],[6.997,0]]}],"boom":[2.5,4]},"steps":[{"name":"Look-ahead (startup)","points":[[-0.25,0],[-0.25,0],[-0.24,0],[-0.24,0],[-0.23,0],[-0.23,0],[-0.23,0],[-0.22,0],[-0.22,0],[-0.21,0],[-0.21,0],[-0.21,0],[-0.2,0],[-0.2,0],[-0.19,0],[-0.19,0],[-0.19,0],[-0.18,0],[-0.18,0],[-0.17,0],[-0.17,0],[-0.17,0],[-0.16,0],[-0.16,0],[-0.15,0],[-0.15,0],[-0.15,0],[-0.14,0],[-0.14,0],[-0.13,0],[-0.13,0],[-0.12,0],[-0.12,0],[-0.12,0],[-0.11,0],[-0.11,0],[-0.1,0],[-0.1,0],[-0.1,0],[-0.09,0],[-0.09,0],[-0.08,0],[-0.08,0],[-0.08,0],[-0.07,0],[-0.07,0],[-0.07,0],[-0.06,0],[-0.06,0],[-0.05,0],[-0.05,0],[-0.05,0],[-0.04,0],[-0.04,0],[-0.03,0],[-0.03,0],[-0.03,0],[-0.02,0],[-0.02,0],[-0.01,0],[-0.01,0],[-0.01,0.29],[0,5.36],[0,6.97],[0.01,6.97],[0.01,6.97],[0.01,6.96],[0.02,6.95],[0.02,6.94],[0.03,6.93],[0.03,6.92],[0.03,6.91],[0.04,6.9],[0.04,6.88],[0.05,6.87],[0.05,6.86],[0.05,6.85],[0.06,6.84],[0.06,6.83],[0.07,6.82],[0.07,6.81],[0.07,6.81],[0.08,6.8],[0.08,6.79],[0.09,6.78],[0.09,6.77],[0.09,6.77],[0.1,6.76],[0.1,6.76],[0.11,6.75],[0.11,6.74],[0.12,6.74],[0.12,6.73],[0.12,6.73],[0.13,6.72],[0.13,6.72],[0.14,6.72],[0.14,6.71],[0.14,6.71],[0.15,6.7],[0.15,6.7],[0.16,6.7],[0.16,6.69],[0.16,6.69],[0.17,6.69],[0.17,6.69],[0.18,6.68],[0.18,6.68],[0.18,6.68],[0.19,6.68],[0.19,6.67],[0.19,6.67],[0.2,6.67],[0.2,6.67],[0.21,6.67],[0.21,6.67],[0.21,6.66],[0.22,6.66],[0.22,6.66],[0.23,6.66],[0.23,6.66],[0.23,6.66],[0.24,6.66],[0.24,6.66],[0.25,6.65],[0.25,6.65],[0.25,6.65],[0.26,6.65],[0.26,6.65],[0.27,6.65],[0.27,6.65],[0.27,6.65],[0.28,6.65],[0.28,6.65],[0.29,6.65],[0.29,6.65],[0.29,6.65],[0.3,6.65],[0.3,6.64],[0.31,6.64],[0.31,6.64],[0.31,6.64],[0.32,6.64],[0.32,6.64],[0.33,6.64],[0.33,6.64],[0.34,6.64],[0.34,6.64],[0.34,6.64],[0.35,6.64],[0.35,6.64],[0.36,6.64],[0.36,6.64],[0.36,6.64],[0.37,6.64],[0.37,6.64],[0.38,6.64],[0.38,6.64],[0.38,6.64],[0.39,6.64],[0.39,6.64],[0.4,6.64],[0.4,6.64],[0.4,6.64],[0.41,6.64],[0.41,6.64],[0.42,6.64],[0.42,6.64],[0.42,6.64],[0.43,6.64],[0.43,6.64],[0.43,6.64],[0.44,6.64],[0.44,6.64],[0.45,6.64],[0.45,6.64],[0.45,6.64],[0.46,6.64],[0.46,6.64],[0.47,6.64],[0.47,6.64],[0.47,6.64],[0.48,6.64],[0.48,6.64],[0.49,6.64],[0.49,6.64],[0.5,6.64],[0.5,6.64],[0.5,6.64],[0.51,6.64],[0.51,6.64],[0.52,6.64],[0.52,6.64],[0.52,6.64],[0.53,6.64],[0.53,6.64],[0.54,6.64],[0.54,6.64],[0.54,6.64],[0.55,6.64],[0.55,6.64],[0.56,6.64],[0.56,6.64],[0.56,6.64],[0.57,6.64],[0.57,6.64],[0.57,6.64],[0.58,6.64],[0.58,6.64],[0.59,6.64],[0.59,6.64],[0.59,6.64],[0.6,6.64],[0.6,6.64],[0.61,6.64],[0.61,6.64],[0.61,6.64],[0.62,6.64],[0.62,6.64],[0.63,6.64],[0.63,6.64],[0.63,6.64],[0.64,6.64],[0.64,6.64],[0.65,6.63],[0.65,6.63],[0.65,6.63],[0.66,6.63],[0.66,6.63],[0.67,6.63],[0.67,6.63],[0.67,6.63],[0.68,6.63],[0.68,6.63],[0.69,6.63],[0.69,6.63],[0.69,6.63],[0.7,6.63],[0.7,6.63],[0.71,6.63],[0.71,6.63],[0.71,6.63],[0.72,6.63],[0.72,6.63],[0.73,6.63],[0.73,6.63],[0.73,6.63],[0.74,6.63],[0.74,6.63],[0.75,6.63],[0.75,6.63],[0.75,6.63],[0.76,6.63],[0.76,6.63],[0.77,6.63],[0.77,6.63],[0.77,6.63],[0.78,6.63],[0.78,6.63],[0.79,6.63],[0.79,6.63],[0.8,6.63],[0.8,6.63],[0.8,6.63],[0.81,6.63],[0.81,6.63],[0.82,6.63],[0.82,6.63],[0.82,6.63],[0.83,6.63],[0.83,6.63],[0.84,6.63],[0.84,6.63],[0.84,6.63],[0.85,6.63],[0.85,6.63],[0.86,6.63],[0.86,6.63],[0.86,6.63],[0.87,6.63],[0.87,6.63],[0.88,6.63],[0.88,6.63],[0.88,6.63],[0.89,6.63],[0.89,6.63],[0.9,6.63],[0.9,6.63],[0.9,6.63],[0.91,6.63],[0.91,6.63],[0.92,6.63],[0.92,6.63],[0.92,6.63],[0.93,6.63],[0.93,6.63],[0.94,6.63],[0.94,6.63],[0.94,6.63],[0.95,6.63],[0.95,6.63],[0.96,6.63],[0.96,6.63],[0.96,6.63],[0.97,6.63],[0.97,6.63],[0.98,6.63],[0.98,6.63],[0.98,6.63],[0.99,6.63],[0.99,6.63],[1,6.63],[1,6.63],[1,6.47],[1.01,6.06],[1.01,5.64],[1.02,5.26],[1.02,4.9],[1.02,4.58],[1.03,4.29],[1.03,4.02],[1.04,3.78],[1.04,3.55],[1.04,3.34],[1.05,3.15],[1.05,2.96],[1.06,2.79],[1.06,2.63],[1.06,2.49],[1.07,2.35],[1.07,2.22],[1.07,2.09],[1.08,1.98],[1.08,1.87],[1.09,1.77],[1.09,1.67],[1.09,1.58],[1.1,1.5],[1.1,1.42],[1.11,1.35],[1.11,1.28],[1.11,1.21],[1.12,1.15],[1.12,1.09],[1.13,1.03],[1.13,0.98],[1.13,0.93],[1.14,0.88],[1.14,0.83],[1.15,0.79],[1.15,0.75],[1.15,0.71],[1.16,0.68],[1.16,0.64],[1.17,0.61],[1.17,0.58],[1.17,0.55],[1.18,0.52],[1.18,0.5],[1.19,0.47],[1.19,0.45],[1.19,0.43],[1.2,0.4],[1.2,0.38],[1.21,0.36],[1.21,0.35],[1.21,0.33],[1.22,0.31],[1.22,0.3],[1.23,0.28],[1.23,0.27],[1.23,0.26],[1.24,0.24],[1.24,0.23],[1.25,0.22],[1.25,0.21],[1.25,0.2],[1.26,0.19],[1.26,0.18],[1.27,0.17],[1.27,0.16],[1.27,0.15],[1.28,0.15],[1.28,0.14],[1.29,0.13],[1.29,0.13],[1.3,0.12],[1.3,0.11],[1.3,0.11],[1.31,0.1],[1.31,0.1],[1.32,0.09],[1.32,0.09],[1.32,0.08],[1.33,0.08],[1.33,0.08],[1.34,0.07],[1.34,0.07],[1.34,0.07],[1.35,0.06],[1.35,0.06],[1.36,0.06],[1.36,0.05],[1.36,0.05],[1.37,0.05],[1.37,0.05],[1.38,0.04],[1.38,0.04],[1.38,0.04],[1.39,0.04],[1.39,0.04],[1.4,0.03],[1.4,0.03],[1.4,0.03],[1.41,0.03],[1.41,0.03],[1.42,0.03],[1.42,0.03],[1.42,0.02],[1.43,0.02],[1.43,0.02],[1.44,0.02],[1.44,0.02],[1.44,0.02],[1.45,0.02],[1.45,0.02],[1.46,0.02],[1.46,0.02],[1.46,0.01],[1.47,0.01],[1.47,0.01],[1.48,0.01],[1.48,0.01],[1.48,0.01],[1.49,0.01],[1.49,0.01],[1.5,0.01],[1.5,0.01],[1.5,0.01],[1.51,0.01],[1.51,0.01],[1.52,0.01],[1.52,0.01],[1.52,0.01],[1.53,0.01],[1.53,0.01],[1.54,0.01],[1.54,0.01],[1.54,0.01],[1.55,0.01],[1.55,0],[1.56,0],[1.56,0],[1.56,0],[1.57,0],[1.57,0],[1.57,0],[1.58,0],[1.58,0],[1.59,0],[1.59,0],[1.59,0],[1.6,0],[1.6,0],[1.61,0],[1.61,0],[1.61,0],[1.62,0],[1.62,0],[1.63,0],[1.63,0],[1.63,0],[1.64,0],[1.64,0],[1.65,0],[1.65,0],[1.65,0],[1.66,0],[1.66,0],[1.67,0],[1.67,0],[1.67,0],[1.68,0],[1.68,0],[1.69,0],[1.69,0],[1.69,0],[1.7,0],[1.7,0],[1.71,0],[1.71,0],[1.72,0],[1.72,0],[1.72,0],[1.73,0],[1.73,0],[1.74,0],[1.74,0],[1.74,0],[1.75,0]]},{"name":"Fast limiter","points":[[-0.25,0],[-0.25,0],[-0.24,0],[-0.24,0],[-0.23,0],[-0.23,0],[-0.23,0],[-0.22,0],[-0.22,0],[-0.21,0],[-0.21,0],[-0.21,0],[-0.2,0],[-0.2,0],[-0.19,0],[-0.19,0],[-0.19,0],[-0.18,0],[-0.18,0],[-0.17,0],[-0.17,0],[-0.17,0],[-0.16,0],[-0.16,0],[-0.15,0],[-0.15,0],[-0.15,0],[-0.14,0],[-0.14,0],[-0.13,0],[-0.13,0],[-0.13,0],[-0.12,0],[-0.12,0],[-0.11,0],[-0.11,0],[-0.11,0],[-0.1,0],[-0.1,0],[-0.09,0],[-0.09,0],[-0.09,0],[-0.08,0],[-0.08,0],[-0.07,0],[-0.07,0],[-0.07,0],[-0.06,0],[-0.06,0],[-0.05,0],[-0.05,0],[-0.05,0],[-0.04,0],[-0.04,0],[-0.03,0],[-0.03,0],[-0.03,0],[-0.02,0],[-0.02,0],[-0.01,0],[-0.01,0],[-0.01,1.07],[0,5.96],[0,6.16],[0.01,6.12],[0.01,6.07],[0.01,6.06],[0.02,6.05],[0.02,6.04],[0.03,6.04],[0.03,6.04],[0.03,6.06],[0.04,6.06],[0.04,6.06],[0.05,6.06],[0.05,6.06],[0.05,6.06],[0.06,6.06],[0.06,6.06],[0.07,6.06],[0.07,6.06],[0.07,6.06],[0.08,6.06],[0.08,6.06],[0.09,6.06],[0.09,6.06],[0.09,6.06],[0.1,6.06],[0.1,6.06],[0.11,6.06],[0.11,6.06],[0.11,6.06],[0.12,6.06],[0.12,6.06],[0.13,6.06],[0.13,6.06],[0.13,6.06],[0.14,6.06],[0.14,6.06],[0.15,6.06],[0.15,6.06],[0.15,6.06],[0.16,6.06],[0.16,6.06],[0.17,6.06],[0.17,6.06],[0.17,6.06],[0.18,6.06],[0.18,6.06],[0.19,6.06],[0.19,6.06],[0.19,6.06],[0.2,6.06],[0.2,6.06],[0.21,6.06],[0.21,6.06],[0.21,6.06],[0.22,6.06],[0.22,6.06],[0.23,6.06],[0.23,6.06],[0.23,6.06],[0.24,6.06],[0.24,6.06],[0.25,6.06],[0.25,6.06],[0.25,6.06],[0.26,6.06],[0.26,6.06],[0.27,6.06],[0.27,6.06],[0.27,6.06],[0.28,6.06],[0.28,6.06],[0.29,6.06],[0.29,6.06],[0.29,6.06],[0.3,6.06],[0.3,6.06],[0.31,6.06],[0.31,6.06],[0.31,6.06],[0.32,6.06],[0.32,6.06],[0.33,6.06],[0.33,6.06],[0.33,6.06],[0.34,6.06],[0.34,6.06],[0.35,6.06],[0.35,6.06],[0.35,6.06],[0.36,6.06],[0.36,6.06],[0.37,6.06],[0.37,6.06],[0.37,6.06],[0.38,6.06],[0.38,6.06],[0.39,6.06],[0.39,6.06],[0.39,6.06],[0.4,6.06],[0.4,6.06],[0.41,6.06],[0.41,6.06],[0.41,6.06],[0.42,6.06],[0.42,6.06],[0.43,6.06],[0.43,6.06],[0.43,6.06],[0.44,6.06],[0.44,6.06],[0.45,6.06],[0.45,6.06],[0.45,6.06],[0.46,6.06],[0.46,6.06],[0.47,6.06],[0.47,6.06],[0.47,6.06],[0.48,6.06],[0.48,6.06],[0.49,6.06],[0.49,6.06],[0.49,6.06],[0.5,6.06],[0.5,6.06],[0.51,6.06],[0.51,6.06],[0.51,6.06],[0.52,6.06],[0.52,6.06],[0.53,6.06],[0.53,6.06],[0.53,6.06],[0.54,6.06],[0.54,6.06],[0.55,6.06],[0.55,6.06],[0.55,6.06],[0.56,6.06],[0.56,6.06],[0.57,6.06],[0.57,6.06],[0.57,6.06],[0.58,6.06],[0.58,6.06],[0.59,6.06],[0.59,6.06],[0.59,6.06],[0.6,6.06],[0.6,6.06],[0.61,6.06],[0.61,6.06],[0.61,6.06],[0.62,6.06],[0.62,6.06],[0.63,6.06],[0.63,6.06],[0.63,6.06],[0.64,6.06],[0.64,6.06],[0.65,6.06],[0.65,6.06],[0.65,6.06],[0.66,6.06],[0.66,6.06],[0.67,6.06],[0.67,6.06],[0.67,6.06],[0.68,6.06],[0.68,6.06],[0.69,6.06],[0.69,6.06],[0.69,6.06],[0.7,6.06],[0.7,6.06],[0.71,6.06],[0.71,6.06],[0.71,6.06],[0.72,6.06],[0.72,6.06],[0.73,6.06],[0.73,6.06],[0.73,6.06],[0.74,6.06],[0.74,6.06],[0.75,6.06],[0.75,6.06],[0.75,6.06],[0.76,6.06],[0.76,6.06],[0.77,6.06],[0.77,6.06],[0.77,6.06],[0.78,6.06],[0.78,6.06],[0.79,6.06],[0.79,6.06],[0.79,6.06],[0.8,6.06],[0.8,6.06],[0.81,6.06],[0.81,6.06],[0.81,6.06],[0.82,6.06],[0.82,6.06],[0.83,6.06],[0.83,6.06],[0.83,6.06],[0.84,6.06],[0.84,6.06],[0.85,6.06],[0.85,6.06],[0.85,6.06],[0.86,6.06],[0.86,6.06],[0.87,6.06],[0.87,6.06],[0.87,6.06],[0.88,6.06],[0.88,6.06],[0.89,6.06],[0.89,6.06],[0.89,6.06],[0.9,6.06],[0.9,6.06],[0.91,6.06],[0.91,6.06],[0.91,6.06],[0.92,6.06],[0.92,6.06],[0.93,6.06],[0.93,6.06],[0.93,6.06],[0.94,6.06],[0.94,6.06],[0.95,6.06],[0.95,6.06],[0.95,6.06],[0.96,6.06],[0.96,6.06],[0.97,6.06],[0.97,6.06],[0.97,6.06],[0.98,6.06],[0.98,6.06],[0.99,6.06],[0.99,6.06],[0.99,6.05],[1,5.8],[1,4.7],[1.01,4.08],[1.01,3.39],[1.01,2.73],[1.02,2.15],[1.02,1.65],[1.03,1.23],[1.03,0.88],[1.03,0.6],[1.04,0.38],[1.04,0.21],[1.05,0.09],[1.05,0.03],[1.05,0.02],[1.06,0.01],[1.06,0.01],[1.07,0],[1.07,0],[1.07,0],[1.08,0],[1.08,0],[1.09,0],[1.09,0],[1.09,0],[1.1,0],[1.1,0],[1.11,0],[1.11,0],[1.11,0],[1.12,0],[1.12,0],[1.13,0],[1.13,0],[1.13,0],[1.14,0],[1.14,0],[1.15,0],[1.15,0],[1.15,0],[1.16,0],[1.16,0],[1.17,0],[1.17,0],[1.17,0],[1.18,0],[1.18,0],[1.19,0],[1.19,0],[1.19,0],[1.2,0],[1.2,0],[1.21,0],[1.21,0],[1.21,0],[1.22,0],[1.22,0],[1.23,0],[1.23,0],[1.23,0],[1.24,0],[1.24,0],[1.25,0],[1.25,0],[1.25,0],[1.26,0],[1.26,0],[1.27,0],[1.27,0],[1.27,0],[1.28,0],[1.28,0],[1.29,0],[1.29,0],[1.29,0],[1.3,0],[1.3,0],[1.31,0],[1.31,0],[1.31,0],[1.32,0],[1.32,0],[1.33,0],[1.33,0],[1.33,0],[1.34,0],[1.34,0],[1.35,0],[1.35,0],[1.35,0],[1.36,0],[1.36,0],[1.37,0],[1.37,0],[1.37,0],[1.38,0],[1.38,0],[1.39,0],[1.39,0],[1.39,0],[1.4,0],[1.4,0],[1.41,0],[1.41,0],[1.41,0],[1.42,0],[1.42,0],[1.43,0],[1.43,0],[1.43,0],[1.44,0],[1.44,0],[1.45,0],[1.45,0],[1.45,0],[1.46,0],[1.46,0],[1.47,0],[1.47,0],[1.47,0],[1.48,0],[1.48,0],[1.49,0],[1.49,0],[1.49,0],[1.5,0],[1.5,0],[1.51,0],[1.51,0],[1.51,0],[1.52,0],[1.52,0],[1.53,0],[1.53,0],[1.53,0],[1.54,0],[1.54,0],[1.55,0],[1.55,0],[1.55,0],[1.56,0],[1.56,0],[1.57,0],[1.57,0],[1.57,0],[1.58,0],[1.58,0],[1.59,0],[1.59,0],[1.59,0],[1.6,0],[1.6,0],[1.61,0],[1.61,0],[1.61,0],[1.62,0],[1.62,0],[1.63,0],[1.63,0],[1.63,0],[1.64,0],[1.64,0],[1.65,0],[1.65,0],[1.65,0],[1.66,0],[1.66,0],[1.67,0],[1.67,0],[1.67,0],[1.68,0],[1.68,0],[1.69,0],[1.69,0],[1.69,0],[1.7,0],[1.7,0],[1.71,0],[1.71,0],[1.71,0],[1.72,0],[1.72,0],[1.73,0],[1.73,0],[1.73,0],[1.74,0],[1.74,0],[1.75,0],[1.75,0]]},{"name":"AUTO on, Full","points":[[-0.25,0],[-0.24,0],[-0.24,0],[-0.24,0],[-0.23,0],[-0.23,0],[-0.22,0],[-0.22,0],[-0.22,0],[-0.21,0],[-0.21,0],[-0.2,0],[-0.2,0],[-0.2,0],[-0.19,0],[-0.19,0],[-0.18,0],[-0.18,0],[-0.18,0],[-0.17,0],[-0.17,0],[-0.16,0],[-0.16,0],[-0.16,0],[-0.15,0],[-0.15,0],[-0.14,0],[-0.14,0],[-0.13,0],[-0.13,0],[-0.13,0],[-0.12,0],[-0.12,0],[-0.11,0],[-0.11,0],[-0.11,0],[-0.1,0],[-0.1,0],[-0.09,0],[-0.09,0],[-0.09,0],[-0.08,0],[-0.08,0],[-0.07,0],[-0.07,0],[-0.07,0],[-0.06,0],[-0.06,0],[-0.06,0],[-0.05,0],[-0.05,0],[-0.04,0],[-0.04,0],[-0.04,0],[-0.03,0],[-0.03,0],[-0.02,0],[-0.02,0],[-0.02,0],[-0.01,0],[-0.01,0],[0,4.45],[0,9.95],[0,11.13],[0.01,11.22],[0.01,11.2],[0.02,11.15],[0.02,11.09],[0.02,11.01],[0.03,10.94],[0.03,10.87],[0.04,10.81],[0.04,10.74],[0.04,10.68],[0.05,10.62],[0.05,10.56],[0.06,10.51],[0.06,10.46],[0.06,10.41],[0.07,10.37],[0.07,10.32],[0.08,10.28],[0.08,10.24],[0.08,10.2],[0.09,10.17],[0.09,10.14],[0.1,10.1],[0.1,10.07],[0.1,10.05],[0.11,10.02],[0.11,9.99],[0.12,9.97],[0.12,9.94],[0.13,9.92],[0.13,9.9],[0.13,9.88],[0.14,9.86],[0.14,9.84],[0.15,9.83],[0.15,9.81],[0.15,9.8],[0.16,9.78],[0.16,9.77],[0.17,9.75],[0.17,9.74],[0.17,9.73],[0.18,9.72],[0.18,9.71],[0.18,9.7],[0.19,9.69],[0.19,9.68],[0.2,9.67],[0.2,9.66],[0.2,9.65],[0.21,9.65],[0.21,9.64],[0.22,9.63],[0.22,9.63],[0.22,9.62],[0.23,9.61],[0.23,9.61],[0.24,9.6],[0.24,9.6],[0.24,9.59],[0.25,9.59],[0.25,9.58],[0.26,9.58],[0.26,9.58],[0.26,9.57],[0.27,9.57],[0.27,9.57],[0.28,9.56],[0.28,9.56],[0.28,9.56],[0.29,9.55],[0.29,9.55],[0.3,9.55],[0.3,9.55],[0.3,9.54],[0.31,9.54],[0.31,9.54],[0.32,9.54],[0.32,9.54],[0.32,9.53],[0.33,9.53],[0.33,9.53],[0.34,9.53],[0.34,9.53],[0.35,9.53],[0.35,9.53],[0.35,9.52],[0.36,9.52],[0.36,9.52],[0.37,9.52],[0.37,9.52],[0.37,9.52],[0.38,9.52],[0.38,9.52],[0.39,9.52],[0.39,9.52],[0.39,9.51],[0.4,9.51],[0.4,9.51],[0.41,9.51],[0.41,9.51],[0.41,9.51],[0.42,9.51],[0.42,9.51],[0.43,9.51],[0.43,9.51],[0.43,9.51],[0.44,9.51],[0.44,9.51],[0.44,9.51],[0.45,9.51],[0.45,9.51],[0.46,9.51],[0.46,9.51],[0.46,9.51],[0.47,9.51],[0.47,9.51],[0.48,9.51],[0.48,9.51],[0.48,9.5],[0.49,9.5],[0.49,9.5],[0.5,9.5],[0.5,9.5],[0.51,9.5],[0.51,9.5],[0.51,9.5],[0.52,9.5],[0.52,9.5],[0.53,9.5],[0.53,9.5],[0.53,9.5],[0.54,9.5],[0.54,9.5],[0.55,9.5],[0.55,9.5],[0.55,9.5],[0.56,9.5],[0.56,9.5],[0.56,9.5],[0.57,9.5],[0.57,9.5],[0.58,9.5],[0.58,9.5],[0.58,9.5],[0.59,9.5],[0.59,9.5],[0.6,9.5],[0.6,9.5],[0.6,9.5],[0.61,9.5],[0.61,9.5],[0.62,9.5],[0.62,9.5],[0.62,9.5],[0.63,9.5],[0.63,9.5],[0.64,9.5],[0.64,9.5],[0.64,9.5],[0.65,9.5],[0.65,9.5],[0.66,9.5],[0.66,9.5],[0.66,9.5],[0.67,9.5],[0.67,9.5],[0.68,9.5],[0.68,9.5],[0.68,9.5],[0.69,9.5],[0.69,9.5],[0.7,9.5],[0.7,9.5],[0.7,9.5],[0.71,9.5],[0.71,9.5],[0.72,9.5],[0.72,9.5],[0.72,9.5],[0.73,9.5],[0.73,9.5],[0.74,9.5],[0.74,9.5],[0.74,9.5],[0.75,9.5],[0.75,9.5],[0.76,9.5],[0.76,9.5],[0.76,9.5],[0.77,9.5],[0.77,9.5],[0.78,9.5],[0.78,9.5],[0.78,9.5],[0.79,9.5],[0.79,9.5],[0.8,9.5],[0.8,9.5],[0.81,9.5],[0.81,9.5],[0.81,9.5],[0.82,9.5],[0.82,9.5],[0.83,9.5],[0.83,9.5],[0.83,9.5],[0.84,9.5],[0.84,9.5],[0.85,9.5],[0.85,9.5],[0.85,9.5],[0.86,9.5],[0.86,9.5],[0.87,9.5],[0.87,9.5],[0.87,9.5],[0.88,9.5],[0.88,9.5],[0.89,9.5],[0.89,9.5],[0.89,9.5],[0.9,9.5],[0.9,9.5],[0.91,9.5],[0.91,9.5],[0.91,9.5],[0.92,9.5],[0.92,9.5],[0.93,9.5],[0.93,9.5],[0.93,9.5],[0.94,9.5],[0.94,9.5],[0.95,9.5],[0.95,9.5],[0.95,9.5],[0.96,9.5],[0.96,9.5],[0.97,9.5],[0.97,9.5],[0.97,9.5],[0.98,9.5],[0.98,9.5],[0.99,9.5],[0.99,9.5],[0.99,9.55],[1,9.59],[1,9.35],[1.01,8.98],[1.01,8.47],[1.01,7.91],[1.02,7.33],[1.02,6.76],[1.03,6.23],[1.03,5.73],[1.03,5.27],[1.04,4.84],[1.04,4.45],[1.05,4.09],[1.05,3.76],[1.05,3.45],[1.06,3.17],[1.06,2.91],[1.06,2.67],[1.07,2.45],[1.07,2.25],[1.08,2.06],[1.08,1.89],[1.08,1.73],[1.09,1.58],[1.09,1.44],[1.1,1.31],[1.1,1.19],[1.1,1.08],[1.11,0.98],[1.11,0.89],[1.12,0.8],[1.12,0.72],[1.12,0.64],[1.13,0.57],[1.13,0.51],[1.14,0.45],[1.14,0.4],[1.14,0.35],[1.15,0.31],[1.15,0.27],[1.16,0.24],[1.16,0.2],[1.16,0.18],[1.17,0.16],[1.17,0.14],[1.18,0.12],[1.18,0.11],[1.18,0.1],[1.19,0.09],[1.19,0.09],[1.2,0.09],[1.2,0.08],[1.2,0.08],[1.21,0.07],[1.21,0.07],[1.22,0.07],[1.22,0.06],[1.22,0.06],[1.23,0.06],[1.23,0.05],[1.24,0.05],[1.24,0.05],[1.24,0.05],[1.25,0.04],[1.25,0.04],[1.26,0.04],[1.26,0.04],[1.26,0.04],[1.27,0.03],[1.27,0.03],[1.28,0.03],[1.28,0.03],[1.29,0.03],[1.29,0.03],[1.29,0.03],[1.3,0.02],[1.3,0.02],[1.31,0.02],[1.31,0.02],[1.31,0.02],[1.32,0.02],[1.32,0.02],[1.33,0.02],[1.33,0.02],[1.33,0.02],[1.34,0.01],[1.34,0.01],[1.35,0.01],[1.35,0.01],[1.35,0.01],[1.36,0.01],[1.36,0.01],[1.37,0.01],[1.37,0.01],[1.37,0.01],[1.38,0.01],[1.38,0.01],[1.39,0.01],[1.39,0.01],[1.39,0.01],[1.4,0.01],[1.4,0.01],[1.41,0.01],[1.41,0.01],[1.41,0.01],[1.42,0.01],[1.42,0.01],[1.43,0],[1.43,0],[1.43,0],[1.44,0],[1.44,0],[1.45,0],[1.45,0],[1.45,0],[1.46,0],[1.46,0],[1.47,0],[1.47,0],[1.47,0],[1.48,0],[1.48,0],[1.49,0],[1.49,0],[1.49,0],[1.5,0],[1.5,0],[1.51,0],[1.51,0],[1.51,0],[1.52,0],[1.52,0],[1.53,0],[1.53,0],[1.53,0],[1.54,0],[1.54,0],[1.55,0],[1.55,0],[1.55,0],[1.56,0],[1.56,0],[1.56,0],[1.57,0],[1.57,0],[1.58,0],[1.58,0],[1.58,0],[1.59,0],[1.59,0],[1.6,0],[1.6,0],[1.6,0],[1.61,0],[1.61,0],[1.62,0],[1.62,0],[1.62,0],[1.63,0],[1.63,0],[1.64,0],[1.64,0],[1.64,0],[1.65,0],[1.65,0],[1.66,0],[1.66,0],[1.66,0],[1.67,0],[1.67,0],[1.68,0],[1.68,0],[1.68,0],[1.69,0],[1.69,0],[1.7,0],[1.7,0],[1.7,0],[1.71,0],[1.71,0],[1.72,0],[1.72,0],[1.73,0],[1.73,0],[1.73,0],[1.74,0],[1.74,0],[1.75,0],[1.75,0]]},{"name":"AUTO on, Slow","points":[[-0.25,0],[-0.24,0],[-0.24,0],[-0.24,0],[-0.23,0],[-0.23,0],[-0.22,0],[-0.22,0],[-0.22,0],[-0.21,0],[-0.21,0],[-0.2,0],[-0.2,0],[-0.2,0],[-0.19,0],[-0.19,0],[-0.18,0],[-0.18,0],[-0.18,0],[-0.17,0],[-0.17,0],[-0.16,0],[-0.16,0],[-0.16,0],[-0.15,0],[-0.15,0],[-0.14,0],[-0.14,0],[-0.13,0],[-0.13,0],[-0.13,0],[-0.12,0],[-0.12,0],[-0.11,0],[-0.11,0],[-0.11,0],[-0.1,0],[-0.1,0],[-0.09,0],[-0.09,0],[-0.09,0],[-0.08,0],[-0.08,0],[-0.07,0],[-0.07,0],[-0.07,0],[-0.06,0],[-0.06,0],[-0.06,0],[-0.05,0],[-0.05,0],[-0.04,0],[-0.04,0],[-0.04,0],[-0.03,0],[-0.03,0],[-0.02,0],[-0.02,0],[-0.02,0],[-0.01,0],[-0.01,0],[0,4.45],[0,9.95],[0,11.13],[0.01,11.23],[0.01,11.2],[0.02,11.15],[0.02,11.1],[0.02,11.04],[0.03,10.98],[0.03,10.92],[0.04,10.86],[0.04,10.8],[0.04,10.75],[0.05,10.69],[0.05,10.63],[0.06,10.58],[0.06,10.53],[0.06,10.48],[0.07,10.43],[0.07,10.39],[0.08,10.35],[0.08,10.3],[0.08,10.26],[0.09,10.23],[0.09,10.19],[0.1,10.16],[0.1,10.12],[0.1,10.09],[0.11,10.06],[0.11,10.03],[0.12,10],[0.12,9.98],[0.13,9.96],[0.13,9.93],[0.13,9.91],[0.14,9.89],[0.14,9.87],[0.15,9.85],[0.15,9.84],[0.15,9.82],[0.16,9.8],[0.16,9.79],[0.17,9.77],[0.17,9.76],[0.17,9.75],[0.18,9.73],[0.18,9.72],[0.18,9.71],[0.19,9.7],[0.19,9.69],[0.2,9.68],[0.2,9.67],[0.2,9.67],[0.21,9.66],[0.21,9.65],[0.22,9.64],[0.22,9.63],[0.22,9.63],[0.23,9.62],[0.23,9.62],[0.24,9.61],[0.24,9.61],[0.24,9.6],[0.25,9.6],[0.25,9.59],[0.26,9.59],[0.26,9.58],[0.26,9.58],[0.27,9.57],[0.27,9.57],[0.28,9.57],[0.28,9.56],[0.28,9.56],[0.29,9.56],[0.29,9.56],[0.3,9.55],[0.3,9.55],[0.3,9.55],[0.31,9.55],[0.31,9.54],[0.32,9.54],[0.32,9.54],[0.32,9.54],[0.33,9.54],[0.33,9.53],[0.34,9.53],[0.34,9.53],[0.35,9.53],[0.35,9.53],[0.35,9.53],[0.36,9.52],[0.36,9.52],[0.37,9.52],[0.37,9.52],[0.37,9.52],[0.38,9.52],[0.38,9.52],[0.39,9.52],[0.39,9.52],[0.39,9.52],[0.4,9.52],[0.4,9.51],[0.41,9.51],[0.41,9.51],[0.41,9.51],[0.42,9.51],[0.42,9.51],[0.43,9.51],[0.43,9.51],[0.43,9.51],[0.44,9.51],[0.44,9.51],[0.44,9.51],[0.45,9.51],[0.45,9.51],[0.46,9.51],[0.46,9.51],[0.46,9.51],[0.47,9.51],[0.47,9.51],[0.48,9.51],[0.48,9.51],[0.48,9.5],[0.49,9.51],[0.49,9.5],[0.5,9.51],[0.5,9.5],[0.51,9.51],[0.51,9.5],[0.51,9.5],[0.52,9.5],[0.52,9.5],[0.53,9.5],[0.53,9.5],[0.53,9.5],[0.54,9.5],[0.54,9.5],[0.55,9.5],[0.55,9.5],[0.55,9.5],[0.56,9.5],[0.56,9.5],[0.56,9.5],[0.57,9.5],[0.57,9.5],[0.58,9.5],[0.58,9.5],[0.58,9.5],[0.59,9.5],[0.59,9.5],[0.6,9.5],[0.6,9.5],[0.6,9.5],[0.61,9.5],[0.61,9.5],[0.62,9.5],[0.62,9.5],[0.62,9.5],[0.63,9.5],[0.63,9.5],[0.64,9.5],[0.64,9.5],[0.64,9.5],[0.65,9.5],[0.65,9.5],[0.66,9.5],[0.66,9.5],[0.66,9.5],[0.67,9.5],[0.67,9.5],[0.68,9.5],[0.68,9.5],[0.68,9.5],[0.69,9.5],[0.69,9.5],[0.7,9.5],[0.7,9.5],[0.7,9.5],[0.71,9.5],[0.71,9.5],[0.72,9.5],[0.72,9.5],[0.72,9.5],[0.73,9.5],[0.73,9.5],[0.74,9.5],[0.74,9.5],[0.74,9.5],[0.75,9.5],[0.75,9.5],[0.76,9.5],[0.76,9.5],[0.76,9.5],[0.77,9.5],[0.77,9.5],[0.78,9.5],[0.78,9.5],[0.78,9.5],[0.79,9.5],[0.79,9.5],[0.8,9.5],[0.8,9.5],[0.81,9.5],[0.81,9.5],[0.81,9.5],[0.82,9.5],[0.82,9.5],[0.83,9.5],[0.83,9.5],[0.83,9.5],[0.84,9.5],[0.84,9.5],[0.85,9.5],[0.85,9.5],[0.85,9.5],[0.86,9.5],[0.86,9.5],[0.87,9.5],[0.87,9.5],[0.87,9.5],[0.88,9.5],[0.88,9.5],[0.89,9.5],[0.89,9.5],[0.89,9.5],[0.9,9.5],[0.9,9.5],[0.91,9.5],[0.91,9.5],[0.91,9.5],[0.92,9.5],[0.92,9.5],[0.93,9.5],[0.93,9.5],[0.93,9.5],[0.94,9.5],[0.94,9.5],[0.95,9.5],[0.95,9.5],[0.95,9.5],[0.96,9.5],[0.96,9.5],[0.97,9.5],[0.97,9.5],[0.97,9.5],[0.98,9.5],[0.98,9.5],[0.99,9.5],[0.99,9.5],[0.99,9.52],[1,9.53],[1,9.44],[1.01,9.29],[1.01,9.07],[1.01,8.81],[1.02,8.53],[1.02,8.24],[1.03,7.95],[1.03,7.65],[1.03,7.37],[1.04,7.09],[1.04,6.82],[1.05,6.55],[1.05,6.3],[1.05,6.05],[1.06,5.82],[1.06,5.59],[1.06,5.38],[1.07,5.17],[1.07,4.98],[1.08,4.79],[1.08,4.61],[1.08,4.44],[1.09,4.28],[1.09,4.13],[1.1,3.98],[1.1,3.84],[1.1,3.71],[1.11,3.58],[1.11,3.45],[1.12,3.34],[1.12,3.22],[1.12,3.11],[1.13,3.01],[1.13,2.91],[1.14,2.81],[1.14,2.72],[1.14,2.63],[1.15,2.54],[1.15,2.46],[1.16,2.38],[1.16,2.3],[1.16,2.22],[1.17,2.15],[1.17,2.08],[1.18,2.01],[1.18,1.95],[1.18,1.88],[1.19,1.82],[1.19,1.76],[1.2,1.7],[1.2,1.65],[1.2,1.59],[1.21,1.54],[1.21,1.49],[1.22,1.44],[1.22,1.39],[1.22,1.34],[1.23,1.29],[1.23,1.25],[1.24,1.21],[1.24,1.16],[1.24,1.12],[1.25,1.08],[1.25,1.04],[1.26,1.01],[1.26,0.97],[1.26,0.94],[1.27,0.9],[1.27,0.87],[1.28,0.83],[1.28,0.8],[1.29,0.77],[1.29,0.74],[1.29,0.71],[1.3,0.68],[1.3,0.66],[1.31,0.63],[1.31,0.6],[1.31,0.58],[1.32,0.55],[1.32,0.53],[1.33,0.51],[1.33,0.48],[1.33,0.46],[1.34,0.44],[1.34,0.42],[1.35,0.4],[1.35,0.38],[1.35,0.36],[1.36,0.34],[1.36,0.33],[1.37,0.31],[1.37,0.29],[1.37,0.28],[1.38,0.26],[1.38,0.25],[1.39,0.23],[1.39,0.22],[1.39,0.21],[1.4,0.19],[1.4,0.18],[1.41,0.17],[1.41,0.16],[1.41,0.15],[1.42,0.13],[1.42,0.12],[1.43,0.11],[1.43,0.11],[1.43,0.1],[1.44,0.09],[1.44,0.08],[1.45,0.07],[1.45,0.07],[1.45,0.06],[1.46,0.05],[1.46,0.05],[1.47,0.04],[1.47,0.04],[1.47,0.03],[1.48,0.03],[1.48,0.02],[1.49,0.02],[1.49,0.02],[1.49,0.01],[1.5,0.01],[1.5,0.01],[1.51,0.01],[1.51,0],[1.51,0],[1.52,0],[1.52,0],[1.53,0],[1.53,0],[1.53,0],[1.54,0],[1.54,0],[1.55,0],[1.55,0],[1.55,0],[1.56,0],[1.56,0],[1.56,0],[1.57,0],[1.57,0],[1.58,0],[1.58,0],[1.58,0],[1.59,0],[1.59,0],[1.6,0],[1.6,0],[1.6,0],[1.61,0],[1.61,0],[1.62,0],[1.62,0],[1.62,0],[1.63,0],[1.63,0],[1.64,0],[1.64,0],[1.64,0],[1.65,0],[1.65,0],[1.66,0],[1.66,0],[1.66,0],[1.67,0],[1.67,0],[1.68,0],[1.68,0],[1.68,0],[1.69,0],[1.69,0],[1.7,0],[1.7,0],[1.7,0],[1.71,0],[1.71,0],[1.72,0],[1.72,0],[1.73,0],[1.73,0],[1.73,0],[1.74,0],[1.74,0],[1.75,0],[1.75,0]]}],"stepDown":1,"cal":[{"label":"sub 20–60","values":{"model":11.79,"measured":12.8}},{"label":"bass 60–120","values":{"model":10.55,"measured":11.4}},{"label":"lowMid 120–500","values":{"model":3.38,"measured":5.4}},{"label":"mid 500–2k","values":{"model":4.54,"measured":4.2}},{"label":"presence 2k–6k","values":{"model":1.08,"measured":1.7}},{"label":"air 6k–20k","values":{"model":0.1,"measured":0.2}}]}</script>
+<script>
+(function () {
+  'use strict';
+  var D = JSON.parse(document.getElementById('chart-data').textContent);
+  var NS = 'http://www.w3.org/2000/svg';
+  var tip = document.getElementById('tip');
+  var css = getComputedStyle(document.documentElement);
+  function v(name) { return 'var(' + name + ')'; }
+  function el(tag, attrs, parent) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function text(parent, x, y, s, attrs) {
+    var t = el('text', Object.assign({ x: x, y: y }, attrs || {}), parent);
+    t.textContent = s;
+    return t;
+  }
+  function fmt(x, d) { if (x == null || !isFinite(x)) return '—'; d = d == null ? 1 : d; var s = Math.abs(x).toFixed(d); return (x > 0.049 ? '+' : x < -0.049 ? '−' : '') + s; }
+  function niceTicks(lo, hi, n) {
+    if (!(hi > lo)) return [lo];
+    var span = hi - lo, step = Math.pow(10, Math.floor(Math.log10(span / n))), err = span / n / step;
+    if (err >= 7.5) step *= 10; else if (err >= 3.5) step *= 5; else if (err >= 1.5) step *= 2;
+    var out = [];
+    for (var t = Math.ceil(lo / step) * step; t <= hi + 1e-9; t += step) out.push(Math.round(t * 1e6) / 1e6);
+    return out;
+  }
+  var measureCtx = document.createElement('canvas').getContext('2d');
+  function textWidth(s) { measureCtx.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif'; return measureCtx.measureText(s).width; }
+  function fit(s, maxW) { // shorten with an ellipsis until it fits; the full name stays in the tooltip and the table
+    if (textWidth(s) <= maxW) return s;
+    var t = s;
+    while (t.length > 4 && textWidth(t + '…') > maxW) t = t.slice(0, -1);
+    return t + '…';
+  }
+  // tooltip: values lead, names follow; content via textContent only
+  function showTip(evt, title, rows) {
+    tip.textContent = '';
+    var h = document.createElement('div'); h.className = 't-title'; h.textContent = title; tip.appendChild(h);
+    rows.forEach(function (r) {
+      var row = document.createElement('div'); row.className = 't-row';
+      var name = document.createElement('span'); name.className = 't-name';
+      if (r.color) { var k = document.createElement('i'); k.className = 'key-line'; k.style.background = r.color; name.appendChild(k); }
+      name.appendChild(document.createTextNode(r.name));
+      var b = document.createElement('b'); b.textContent = r.value;
+      row.appendChild(name); row.appendChild(b); tip.appendChild(row);
+    });
+    tip.style.display = 'block';
+    placeTip(evt);
+  }
+  function placeTip(evt) {
+    var x = evt.clientX, y = evt.clientY;
+    if (x == null) { var r = evt.target.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top; }
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = Math.min(window.innerWidth - w - 8, Math.max(8, x + 14)), top = y + 14;
+    if (top + h > window.innerHeight - 8) top = y - h - 14;
+    tip.style.left = left + 'px'; tip.style.top = Math.max(8, top) + 'px';
+  }
+  function hideTip() { tip.style.display = 'none'; }
+  function bindRow(g, title, rows) {
+    g.setAttribute('tabindex', '0');
+    g.setAttribute('aria-label', title + ': ' + rows.map(function (r) { return r.name + ' ' + r.value; }).join(', '));
+    g.addEventListener('pointermove', function (e) { showTip(e, title, rows); });
+    g.addEventListener('pointerleave', hideTip);
+    g.addEventListener('focus', function (e) { showTip(e, title, rows); });
+    g.addEventListener('blur', hideTip);
+  }
+  function roundedBar(x0, x1, y, h) { // square at the baseline (x0), 4px rounded at the data end (x1)
+    var r = Math.min(4, Math.abs(x1 - x0), h / 2), dir = x1 >= x0 ? 1 : -1;
+    if (Math.abs(x1 - x0) < 0.5) return '';
+    return 'M' + x0 + ',' + y + 'H' + (x1 - dir * r) + 'Q' + x1 + ',' + y + ' ' + x1 + ',' + (y + r) +
+      'V' + (y + h - r) + 'Q' + x1 + ',' + (y + h) + ' ' + (x1 - dir * r) + ',' + (y + h) + 'H' + x0 + 'Z';
+  }
+
+  // horizontal signed bars, one row per preset
+  function hbars(id, rows, opts) {
+    var box = document.getElementById(id); if (!box) return;
+    box.textContent = '';
+    var W = box.clientWidth || 600, rowH = 24, barH = 14, top = 6, bottom = 26;
+    var labelW = Math.min(Math.max.apply(null, rows.map(function (r) { return textWidth(r.label); })) + 12, W * 0.42);
+    var vals = rows.map(function (r) { return r.value; }).concat(rows.map(function (r) { return r.eq == null ? 0 : r.eq; }), [0]);
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+    var valW = 42, plotL = labelW + (lo < 0 ? valW : 0), plotR = W - (hi > 0 ? valW : 10);
+    var pad = (hi - lo) * 0.04 || 1; lo -= lo < 0 ? pad : 0; hi += hi > 0 ? pad : 0;
+    var X = function (x) { return plotL + (x - lo) / (hi - lo) * (plotR - plotL); };
+    var H = top + rows.length * rowH + bottom;
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img', 'aria-label': opts.aria }, box);
+    var grid = el('g', { 'class': 'grid' }, svg);
+    niceTicks(lo, hi, Math.max(3, Math.floor((plotR - plotL) / 80))).forEach(function (t) {
+      el('line', { x1: X(t), x2: X(t), y1: top, y2: H - bottom + 4 }, grid);
+      text(svg, X(t), H - 8, fmt(t, 0) + (opts.unit || ''), { 'text-anchor': 'middle' });
+    });
+    el('line', { 'class': 'axis', x1: X(0), x2: X(0), y1: top - 2, y2: H - bottom + 4 }, svg);
+    rows.forEach(function (r, i) {
+      var y = top + i * rowH, g = el('g', { 'class': 'row' }, svg);
+      el('rect', { 'class': 'hilite', x: 0, y: y, width: W, height: rowH, fill: 'transparent', rx: 4 }, g);
+      text(g, labelW - 10, y + rowH / 2 + 4, fit(r.label, labelW - 12), { 'class': 'label', 'text-anchor': 'end' });
+      var col = r.value >= 0 ? v(opts.posVar || '--pos') : v(opts.negVar || '--neg');
+      var d = roundedBar(X(0), X(r.value), y + (rowH - barH) / 2, barH);
+      if (d) el('path', { d: d, fill: col }, g);
+      if (r.eq != null) el('line', { 'class': 'ref', x1: X(r.eq), x2: X(r.eq), y1: y + 3, y2: y + rowH - 3, 'stroke-dasharray': '3 2' }, g);
+      var tx = r.value >= 0 ? X(Math.max(r.value, r.eq == null ? r.value : r.eq)) + 6 : X(Math.min(r.value, r.eq == null ? r.value : r.eq)) - 6;
+      text(g, tx, y + rowH / 2 + 4, fmt(r.value), { 'class': 'value', 'text-anchor': r.value >= 0 ? 'start' : 'end' });
+      bindRow(g, r.label, opts.tip(r));
+    });
+  }
+
+  // dot plot: several measures per row on one scale
+  function dots(id, rows, series, opts) {
+    var box = document.getElementById(id); if (!box) return;
+    box.textContent = '';
+    var W = box.clientWidth || 600, rowH = 24, top = 6, bottom = 26;
+    var labelW = Math.min(Math.max.apply(null, rows.map(function (r) { return textWidth(r.label); })) + 12, W * 0.42);
+    var plotL = labelW + 6, plotR = W - 12;
+    var all = [0]; rows.forEach(function (r) { series.forEach(function (s) { all.push(r.values[s.key]); }); });
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), pad = (hi - lo) * 0.05 || 1;
+    lo -= pad; hi += pad;
+    var X = function (x) { return plotL + (x - lo) / (hi - lo) * (plotR - plotL); };
+    var H = top + rows.length * rowH + bottom;
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img', 'aria-label': opts.aria }, box);
+    var grid = el('g', { 'class': 'grid' }, svg);
+    niceTicks(lo, hi, Math.max(3, Math.floor((plotR - plotL) / 80))).forEach(function (t) {
+      el('line', { x1: X(t), x2: X(t), y1: top, y2: H - bottom + 4 }, grid);
+      text(svg, X(t), H - 8, fmt(t, 0) + (opts.unit || ''), { 'text-anchor': 'middle' });
+    });
+    el('line', { 'class': 'axis', x1: X(0), x2: X(0), y1: top - 2, y2: H - bottom + 4 }, svg);
+    rows.forEach(function (r, i) {
+      var y = top + i * rowH + rowH / 2, g = el('g', { 'class': 'row' }, svg);
+      el('rect', { 'class': 'hilite', x: 0, y: y - rowH / 2, width: W, height: rowH, fill: 'transparent', rx: 4 }, g);
+      text(g, labelW - 4, y + 4, fit(r.label, labelW - 8), { 'class': 'label', 'text-anchor': 'end' });
+      var xs = series.map(function (s) { return X(r.values[s.key]); });
+      el('line', { x1: Math.min.apply(null, xs), x2: Math.max.apply(null, xs), y1: y, y2: y, stroke: v('--grid'), 'stroke-width': 2 }, g);
+      series.forEach(function (s) { el('circle', { cx: X(r.values[s.key]), cy: y, r: 5, fill: v(s.color), stroke: v('--surface'), 'stroke-width': 2 }, g); });
+      bindRow(g, r.label, series.map(function (s) { return { name: s.name, value: fmt(r.values[s.key]) + ' dB', color: v(s.color) }; }));
+    });
+  }
+
+  // line chart with a snapping crosshair; one y scale
+  function lines(id, series, opts) {
+    var box = document.getElementById(id); if (!box) return;
+    box.textContent = '';
+    var W = box.clientWidth || 600, H = opts.height || 220, L = 44, R = 12, T = opts.ylabel ? 22 : 10, B = 28;
+    var xs = series[0].points.map(function (p) { return p[0]; });
+    var x0 = opts.x0 != null ? opts.x0 : xs[0], x1 = opts.x1 != null ? opts.x1 : xs[xs.length - 1];
+    var ys = []; series.forEach(function (s) { s.points.forEach(function (p) { if (p[0] >= x0 && p[0] <= x1 && isFinite(p[1])) ys.push(p[1]); }); });
+    var lo = opts.y0 != null ? opts.y0 : Math.min.apply(null, ys), hi = opts.y1 != null ? opts.y1 : Math.max.apply(null, ys);
+    if (hi - lo < 1) lo = hi - 1;
+    var X = function (x) { return L + (x - x0) / (x1 - x0) * (W - L - R); };
+    var Y = function (y) { return T + (1 - (Math.max(lo, Math.min(hi, y)) - lo) / (hi - lo)) * (H - T - B); };
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img', 'aria-label': opts.aria }, box);
+    if (opts.ylabel) text(svg, 4, 12, opts.ylabel, { 'text-anchor': 'start' });
+    if (opts.band) el('rect', { x: X(opts.band[0]), y: T, width: X(opts.band[1]) - X(opts.band[0]), height: H - T - B, fill: v('--wash') }, svg);
+    var grid = el('g', { 'class': 'grid' }, svg);
+    niceTicks(lo, hi, 4).forEach(function (t) {
+      el('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t) }, grid);
+      text(svg, L - 6, Y(t) + 4, (opts.yfmt || function (a) { return fmt(a, 0); })(t), { 'text-anchor': 'end' });
+    });
+    niceTicks(x0, x1, Math.max(3, Math.floor((W - L - R) / 90))).forEach(function (t) {
+      text(svg, X(t), H - 8, t + ' s', { 'text-anchor': 'middle' });
+    });
+    el('line', { 'class': 'axis', x1: L, x2: W - R, y1: H - B, y2: H - B }, svg);
+    series.forEach(function (s, i) {
+      var pts = s.points.filter(function (p) { return p[0] >= x0 && p[0] <= x1 && isFinite(p[1]); });
+      el('polyline', { points: pts.map(function (p) { return X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1); }).join(' '),
+        fill: 'none', stroke: v(s.color || ('--s' + (i + 1))), 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+    });
+    var cross = el('line', { x1: 0, x2: 0, y1: T, y2: H - B, stroke: v('--axis'), 'stroke-width': 1, visibility: 'hidden' }, svg);
+    var hit = el('rect', { 'class': 'hit', x: L, y: T, width: W - L - R, height: H - T - B, tabindex: 0, 'aria-label': opts.aria }, svg);
+    function at(s, x) { var best = null, bd = Infinity; s.points.forEach(function (p) { var d = Math.abs(p[0] - x); if (d < bd) { bd = d; best = p; } }); return best; }
+    function move(e) {
+      var r = svg.getBoundingClientRect(), x = x0 + ((e.clientX - r.left) * (W / r.width) - L) / (W - L - R) * (x1 - x0);
+      x = Math.max(x0, Math.min(x1, x));
+      var p0 = at(series[0], x); cross.setAttribute('x1', X(p0[0])); cross.setAttribute('x2', X(p0[0])); cross.setAttribute('visibility', 'visible');
+      showTip(e, p0[0].toFixed(2) + ' s', series.map(function (s, i) { var p = at(s, x); return { name: s.name, value: fmt(p[1]) + ' ' + (opts.unit || 'dB'), color: v(s.color || ('--s' + (i + 1))) }; }));
+    }
+    hit.addEventListener('pointermove', move);
+    hit.addEventListener('pointerleave', function () { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+  }
+
+  function draw() {
+    hbars('c-srr', D.srr, { aria: 'Speech to rumble change by preset', unit: '', tip: function (r) {
+      return [{ name: 'Measured', value: fmt(r.value) + ' dB' }, { name: 'EQ alone predicts', value: fmt(r.eq) + ' dB' }]; } });
+    dots('c-lift', D.lift, [
+      { key: 'dialogue', name: 'Speech band 300–3.4k', color: '--s1' },
+      { key: 'presence', name: 'Consonants 1–4k', color: '--s2' },
+      { key: 'whisper', name: 'Whisper', color: '--s3' }], { aria: 'Dialogue lift by preset' });
+    var ex = D.explosion;
+    lines('c-boom', ex.level.map(function (s, i) { return { name: s.name, points: s.points, color: '--s' + (i + 1) }; }),
+      { aria: 'Explosion level in and out', y0: -60, y1: 0, band: ex.boom, unit: 'dBFS', height: 210, ylabel: 'Level, dBFS' });
+    lines('c-boom-gr', [{ name: 'Gain reduction', points: ex.reduction[0].points.map(function (p) { return [p[0], -p[1]]; }), color: '--s3' }],
+      { aria: 'Gain reduction during the explosion', band: ex.boom, unit: 'dB', height: 150, y1: 0, ylabel: 'Gain reduction, dB',
+        x0: ex.level[0].points[0][0], x1: ex.level[0].points[ex.level[0].points.length - 1][0] });
+    lines('c-step', D.steps.map(function (s, i) { return { name: s.name, points: s.points.map(function (p) { return [p[0], -p[1]]; }), color: '--s' + (i + 1) }; }),
+      { aria: 'Gain reduction after a 24 dB tone step', unit: 'dB', height: 230, y1: 1, ylabel: 'Gain reduction, dB' });
+    hbars('c-lra', D.lra, { aria: 'Loudness range change by preset', unit: '', posVar: '--neg', negVar: '--pos', tip: function (r) {
+      return [{ name: 'Change', value: fmt(r.value) + ' LU' }, { name: 'In → out', value: r.from.toFixed(1) + ' → ' + r.to.toFixed(1) + ' LU' }]; } });
+    dots('c-cal', D.cal, [{ key: 'model', name: 'Model', color: '--s1' }, { key: 'measured', name: 'Measured', color: '--s2' }], { aria: 'Model vs measured band change' });
+  }
+  draw();
+  var tmr = null;
+  window.addEventListener('resize', function () { clearTimeout(tmr); tmr = setTimeout(draw, 120); });
+  window.addEventListener('scroll', hideTip, { passive: true });
+})();
+</script>
+</body>
+</html>

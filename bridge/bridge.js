@@ -850,6 +850,25 @@ export function levelSnapshot(graph, sampleRate, reductions) {
   };
 }
 
+// The gain reduction the listener actually hears, chosen exactly as applyRouting routes the audio. A stage that is
+// routed around still runs (its node stays connected), so its own meter keeps moving: with AUTO off the compressor
+// still reports what it would take off. Those figures must not reach the page or the level log.
+export function appliedReductions(graph, params, dynamics, meters) {
+  const dyn = normaliseDynamics(dynamics);
+  const p = params || {};
+  const m = meters || {};
+  const g = graph || {};
+  if (p.bypass === true) return { leveler: 0, limiter: 0 };
+  const useBand = dyn.leveler === 'bass' && !!g.bandLevelerNode;
+  const useLookahead = dyn.limiter === 'lookahead' && !!g.lookaheadNode;
+  const compReduction = Math.max(0, -(g.autoBalanceComp ? g.autoBalanceComp.reduction : 0));
+  const fastReduction = Math.max(0, -(g.masterLimiter ? g.masterLimiter.reduction : 0));
+  return {
+    leveler: p.autoBalance === false ? 0 : useBand ? (m.band || 0) : compReduction,
+    limiter: useLookahead ? (m.lookahead || 0) : fastReduction
+  };
+}
+
 const page = typeof document !== 'undefined' ? document : null;
 if (page) {
   const state = {
@@ -1344,11 +1363,7 @@ if (page) {
   const levelLog = [];
   const LEVEL_LOG_MAX = 3600;
   function currentReductions() {
-    const g = state.graph;
-    return {
-      leveler: state.dynamics.leveler === 'bass' ? state.meters.band : Math.max(0, -(g.autoBalanceComp ? g.autoBalanceComp.reduction : 0)),
-      limiter: state.dynamics.limiter === 'lookahead' ? state.meters.lookahead : Math.max(0, -(g.masterLimiter ? g.masterLimiter.reduction : 0))
-    };
+    return appliedReductions(state.graph, state.params, state.dynamics, state.meters);
   }
   if (typeof setInterval === 'function') setInterval(() => {
     if (!state.running || !state.ctx || !state.graph || !state.graph.inputAnalyser) return;
@@ -1401,12 +1416,7 @@ if (page) {
       };
       draw(bins, '#7d8da6');
       draw(outBins, '#00e5ff');
-      const leveler = state.dynamics.leveler === 'bass'
-        ? state.meters.band
-        : Math.max(0, -(state.graph.autoBalanceComp ? state.graph.autoBalanceComp.reduction : 0));
-      const limiter = state.dynamics.limiter === 'lookahead'
-        ? state.meters.lookahead
-        : Math.max(0, -(state.graph.masterLimiter ? state.graph.masterLimiter.reduction : 0));
+      const { leveler, limiter } = appliedReductions(state.graph, state.params, state.dynamics, state.meters);
       if (levelerEl) levelerEl.textContent = leveler.toFixed(1) + ' dB';
       if (matchEl) matchEl.textContent = state.meters.trim.toFixed(1) + ' dB';
       if (limiterEl) limiterEl.textContent = limiter.toFixed(1) + ' dB';

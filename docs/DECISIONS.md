@@ -2,6 +2,18 @@
 
 Why Movie Sound works the way it does. Newest first.
 
+## DSP audit and calibration suite (13 Dec 2026)
+
+An offline audit of the sound chain (EQ, leveler, limiter, ceiling, worklets) using synthetic film sound and the *Mother of Flies* measurement. `tools/dsp/` renders the bridge's own `wireGraph()` and the real `dynamics.worklet.js` in Node. `tests/dsp-calibration.mjs` (24 checks, part of `npm test`) and `tools/benchmark-dialogue-clarity.mjs` (writes `measurements/dialogue-clarity-benchmark.html` and `.json`) both use it.
+
+- **Fixed (meters only):** with AUTO off, the leveler meter showed the reduction of the compressor that AUTO routes around. That is where the session log's 0.7–2.9 dB "leveler" readings came from. And if a worklet failed to load, the meters read the missing stage. `appliedReductions()` now takes each reading from the stage `applyRouting()` actually sends the audio through. The sound is unchanged. (The extension already zeroes the leveler with AUTO off, but its meters still read a worklet stage that failed to load.)
+- **Left as is, documented:** each of these would change the sound. The bridge copies the extension's DSP exactly, so any change belongs in the extension first.
+  - The Fast limiter lets bass-heavy presets reach the clean ceiling above full scale. The ceiling then flattens the peaks, which is hard clipping. Look-ahead, the startup setting, never does this.
+  - Chrome reads the HPF's Q of 0.707 in dB. The result is a +1.7 dB bump near 26 Hz instead of a flat Butterworth response, which would need Q −3.01 dB.
+  - AUTO's compressor adds +2.86 dB of automatic makeup gain, so AUTO lifts quiet passages too.
+  - The loudness-match worklet's K-weighting (built with RBJ formulas) is within 0.5 dB of BS.1770, and the trim it produces is within 0.1 dB.
+- **Verified:** the look-ahead limiter never goes over its −0.63 dBFS ceiling, even with spikes to +40 dB. The bass-only leveler's crossover sums flat. Every preset stays under the ceiling with the startup dynamics.
+
 ## Work without the iFi DAC turned on (8 Dec 2026)
 
 Andy wanted Movie Sound to launch and play through BlackHole to his LG TV (and KEF speakers) even when the iFi Pro iDSD is powered off. Three things used to block that:

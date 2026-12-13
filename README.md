@@ -44,9 +44,9 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 | `bridge/` | The bridge page: `bridge.js` (the EQ chain, device picking, Follow Chrome), `index.html`, the two audio worklets (byte copies from the Tidal extension), `server.mjs`, and `chrome-settings.js` (a saved copy of the presets, used when the extension isn't linked). |
 | `app/` | The double-click app: `Movie Sound.applescript`, `build.sh`, its icon, and a stand-in page for testing the Start press without audio. |
 | `bin/movie-audio` | `on`, `off`, `status`, `is-on`: switches the sound output, opens or closes the page, and starts or stops the server. |
-| `tools/` | `install.sh`; `import-chrome-audio-settings.mjs` refreshes `bridge/chrome-settings.js` from a read-only copy of Chrome's saved settings. |
+| `tools/` | `install.sh`; `import-chrome-audio-settings.mjs` refreshes `bridge/chrome-settings.js` from a read-only copy of Chrome's saved settings; `dsp/` renders the real audio chain offline, which `benchmark-dialogue-clarity.mjs` and the DSP tests use. |
 | `tests/` | Silent checks in Node. No browser, and no audio device is opened. |
-| `measurements/` | The levels from one scene of *Mother of Flies* (minutes 21–23), before and after the EQ, used to check the boost and the limiter. |
+| `measurements/` | The levels from one scene of *Mother of Flies* (minutes 21–23), before and after the EQ, used to check the boost and the limiter. Also `dialogue-clarity-benchmark.html`, a per-preset report on dialogue and dynamics. |
 | `orion/` | Tools for the Orion browser, which this no longer uses. See `orion/README.md`. |
 | `docs/` | The sound-path picture, [DECISIONS.md](docs/DECISIONS.md) and [SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md). |
 
@@ -57,6 +57,8 @@ npm test
 ```
 
 This runs every file in `tests/`. The worklet byte-copy check looks for the Tidal extension at `~/Documents/ChatGPT/tidal-miniplayer-extension`, or wherever `TIDAL_EXTENSION_DIR` points.
+
+`tests/dsp-calibration.mjs` renders test sounds through the real audio chain offline, which takes about 20 seconds. It checks peaks, EQ, dynamics and the meters, and compares them with the *Mother of Flies* measurement. To rebuild the report, run `node tools/benchmark-dialogue-clarity.mjs`. That takes about 2 minutes at 96 kHz; add `--quick` for a 48 kHz run.
 
 ## Licence
 
