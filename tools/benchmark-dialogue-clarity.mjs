@@ -79,6 +79,7 @@ for (const name of NAMES.all) {
     postActionRecovery: m.postActionRecovery,
     attackMs: step.attackMs, releaseMs: step.releaseMs, stepReduction: step.reductionDb, stepOvershoot: step.overshootDb,
     samplePeakDb: M.dbv(Math.max(m.worstSamplePeak, M.samplePeak(st.L, st.R))), truePeakDb: M.dbv(m.worstTruePeak),
+    tortureTruePeakDb: M.dbv(M.truePeak(st.L, st.R)),
     flattenedStartup: m.peaks.reduce((s, p) => s + p.overUnity, 0) + st.graph.ceilingTap.over1,
     fastPreCeilingDb: M.dbv(Math.max(fast.peaks.reduce((a, p) => Math.max(a, p.preCeiling), 0), ft.graph.ceilingTap.peak)),
     fastFlattened: fast.peaks.reduce((s, p) => s + p.overUnity, 0) + ft.graph.ceilingTap.over1,
@@ -138,6 +139,7 @@ const startupRow = presets.find((p) => p.name === bridge.STARTUP_PRESET_NAME);
 const autoRow = presets.find((p) => p.name === bridge.STARTUP_PRESET_NAME + '-auto');
 const lateNight = presets.find((p) => p.name === 'Late Night Movies & Dialogue');
 const worstTp = processed.reduce((a, p) => (p.truePeakDb > a.truePeakDb ? p : a));
+const worstTortureTp = processed.reduce((a, p) => (p.tortureTruePeakDb > a.tortureTruePeakDb ? p : a));
 const overCeiling = processed.filter((p) => p.samplePeakDb > M.dbv(LA_CEILING) + 0.02);
 const fastClip = processed.filter((p) => p.fastFlattened > 0);
 const bassy = processed.filter((p) => p.params.bass >= 8);
@@ -152,7 +154,7 @@ const takeaways = [
     ? { tone: 'warn', title: 'Some presets go over the look-ahead ceiling',
         text: `${overCeiling.map((p) => p.name).join(', ')} went above −0.63 dBFS. Worst true peak ${mn(worstTp.truePeakDb)} dBTP (${worstTp.name}).` }
     : { tone: 'good', title: 'Nothing gets too loud with your startup settings',
-        text: `All ${processed.length} processed presets stay at or under −0.63 dBFS on every test, explosions included. The worst true peak is ${mn(worstTp.truePeakDb)} dBTP (${worstTp.name}).` },
+        text: `All ${processed.length} processed presets stay at or under −0.63 dBFS sample peak on every test (including torture signals). On film-like tests, the worst inter-sample true peak is ${mn(worstTp.truePeakDb)} dBTP (${worstTp.name}); on the adversarial Nyquist torture signal it reaches ${fx(worstTortureTp.tortureTruePeakDb, 2)} dBTP (${worstTortureTp.name}) because the limiter tracks sample peaks.` },
   { tone: 'warn', title: 'The Fast limiter clips bass-heavy presets',
     text: `With Fast instead of Look-ahead, ${fastClip.length} of ${processed.length} presets push past full scale into the output ceiling, which flattens the peaks (hard clipping) on explosions and bass hits. Look-ahead, your startup choice, flattens none.` },
   { tone: 'info', title: 'Big bass makes rumble louder than voices',
@@ -204,7 +206,7 @@ const json = {
     lra: 'EBU Tech 3342 loudness range of the quiet-loud-quiet scenario, LU; spread = P95 - P10 of momentary loudness',
     explosion: 'Max total gain reduction on the explosion, dB; explosionDuck = seconds the reduction stays over 1 dB',
     step: 'Attack/release from a 1 kHz tone stepping -24 -> 0 -> -24 dBFS; attack <= 0 means the gain was down before the step arrived',
-    peaks: 'Worst sample and 4x true peak over all scenarios and a torture clip; flattened = samples over 1.0 that reached the ceiling',
+    peaks: 'samplePeakDb = worst sample peak over all scenarios and torture clip; truePeakDb = worst 4x true peak on film-like scenarios; tortureTruePeakDb = 4x true peak on the adversarial square/Nyquist torture clip; flattened = samples over 1.0 that reached the ceiling',
     matchTrimError: 'MATCH trim with the worklet K-weighting minus a true BS.1770 meter, pink programme, dB'
   }
 };
