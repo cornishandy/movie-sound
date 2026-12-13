@@ -161,7 +161,7 @@ const takeaways = [
     text: `Turning AUTO on (${autoRow.name}) lifts a whisper by ${autoRow.whisperLift.toFixed(1)} dB instead of ${startupRow.whisperLift.toFixed(1)} dB and narrows the loudness range from ${autoRow.lraIn.toFixed(1)} to ${autoRow.lraOut.toFixed(1)} LU. The trade: voices dip ${Math.abs(autoRow.rumbleDucking).toFixed(1)} dB under heavy rumble.` },
   { tone: 'good', title: 'The model matches your real film session',
     text: `Against the Mother of Flies measurement the model is within 1 dB on ${calWithin1} of 6 bands (low-mids ${Math.abs(calibration.bands[2].model - calibration.bands[2].measured).toFixed(1)} dB under, since film energy sits near the bass corner) and peaks at ${mn(calibration.outPeakModel)} dBFS against the measured ${mn(calibration.outPeakMeasured, 1)}.` },
-  { tone: 'fixed', title: 'Fixed: the leveler meter showed work it wasn\'t doing',
+  { tone: 'fixed', title: 'The leveler meter showed work it wasn\'t doing',
     text: `With AUTO off, the meter still read the compressor that AUTO routes around (the session log shows ${calibration.loggedLevelerMedian}–${calibration.loggedLevelerP95} dB; the model gives ${calibration.phantomMedian.toFixed(1)}–${calibration.phantomP95.toFixed(1)} dB on film-level audio). It now reads 0. The sound never changed.` }
 ].filter(Boolean);
 
@@ -333,6 +333,7 @@ tr.startup th, tr.startup td { background: var(--wash); }
 .st { display: inline-block; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .02em; padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; margin-right: 6px; }
 .st-Fixed { color: var(--fixed); } .st-Documented { color: var(--ink-2); } .st-Verified { color: var(--good); }
 footer { color: var(--ink-2); font-size: 13px; margin-top: 24px; }
+@media (max-width: 640px) { tbody th, thead th:first-child { position: static; white-space: normal; min-width: 112px; max-width: 156px; overflow-wrap: anywhere; } }
 @media (max-width: 420px) { .tile-value { font-size: 24px; } .tile { padding: 12px; } main { padding: 16px 12px 48px; } .card { padding: 14px 12px 10px; } .table-wrap { margin: 0 -12px; padding: 0 12px; } }
 footer p { margin: 4px 0; max-width: 80ch; }
 </style>
@@ -340,7 +341,7 @@ footer p { margin: 4px 0; max-width: 80ch; }
 <body>
 <main>
 <header>
-  <p class="eyebrow">Movie Sound · offline DSP benchmark · ${esc(dateStr)} · first-pass layout</p>
+  <p class="eyebrow">Movie Sound · offline DSP benchmark · ${esc(dateStr)}</p>
   <h1>Dialogue clarity benchmark</h1>
   <p class="sub">Every preset (${presets.length}) rendered through the bridge's real audio chain at ${RATE / 1000} kHz with your startup dynamics: Full leveler where the preset has AUTO on, Look-ahead limiter, Clean ceiling. Test sounds: a whisper, normal dialogue, an explosion, rumble under speech, and a quiet-loud-quiet scene.</p>
 </header>
@@ -456,8 +457,16 @@ ${findings.map((f) => `<li><span class="st st-${f.status}">${f.status}</span><st
   }
   var measureCtx = document.createElement('canvas').getContext('2d');
   function textWidth(s) { measureCtx.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif'; return measureCtx.measureText(s).width; }
-  function fit(s, maxW) { // shorten with an ellipsis until it fits; the full name stays in the tooltip and the table
+  function fit(s, maxW) { // middle-ellipsis keeps distinctive suffixes like +MaxMid visible on narrow phones
     if (textWidth(s) <= maxW) return s;
+    if (s.length > 14 && (s.indexOf('+') >= 0 || s.indexOf(' ') >= 0)) {
+      var head = Math.max(4, Math.floor(s.length * 0.45)), tail = Math.max(4, Math.floor(s.length * 0.35));
+      while (head + tail > 7 && textWidth(s.slice(0, head) + '…' + s.slice(s.length - tail)) > maxW) {
+        if (head > tail && head > 4) head--; else if (tail > 4) tail--; else break;
+      }
+      var mid = s.slice(0, head) + '…' + s.slice(s.length - tail);
+      if (textWidth(mid) <= maxW) return mid;
+    }
     var t = s;
     while (t.length > 4 && textWidth(t + '…') > maxW) t = t.slice(0, -1);
     return t + '…';
@@ -485,12 +494,15 @@ ${findings.map((f) => `<li><span class="st st-${f.status}">${f.status}</span><st
     if (top + h > window.innerHeight - 8) top = y - h - 14;
     tip.style.left = left + 'px'; tip.style.top = Math.max(8, top) + 'px';
   }
+  var lastScrollY = window.scrollY;
   function hideTip() { tip.style.display = 'none'; }
   function bindRow(g, title, rows) {
     g.setAttribute('tabindex', '0');
+    g.setAttribute('role', 'button');
     g.setAttribute('aria-label', title + ': ' + rows.map(function (r) { return r.name + ' ' + r.value; }).join(', '));
-    g.addEventListener('pointermove', function (e) { showTip(e, title, rows); });
-    g.addEventListener('pointerleave', hideTip);
+    g.addEventListener('pointermove', function (e) { if (e.pointerType !== 'touch') showTip(e, title, rows); });
+    g.addEventListener('pointerleave', function (e) { if (e.pointerType !== 'touch') hideTip(); });
+    g.addEventListener('click', function (e) { e.stopPropagation(); showTip(e, title, rows); });
     g.addEventListener('focus', function (e) { showTip(e, title, rows); });
     g.addEventListener('blur', hideTip);
   }
@@ -506,10 +518,10 @@ ${findings.map((f) => `<li><span class="st st-${f.status}">${f.status}</span><st
     var box = document.getElementById(id); if (!box) return;
     box.textContent = '';
     var W = box.clientWidth || 600, rowH = 24, barH = 14, top = 6, bottom = 26;
-    var labelW = Math.min(Math.max.apply(null, rows.map(function (r) { return textWidth(r.label); })) + 12, W * 0.42);
+    var labelW = Math.min(Math.max.apply(null, rows.map(function (r) { return textWidth(r.label); })) + 12, W * (W < 460 ? 0.38 : 0.42));
     var vals = rows.map(function (r) { return r.value; }).concat(rows.map(function (r) { return r.eq == null ? 0 : r.eq; }), [0]);
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
-    var valW = 42, plotL = labelW + (lo < 0 ? valW : 0), plotR = W - (hi > 0 ? valW : 10);
+    var valW = 42, plotL = labelW + (lo < 0 ? valW : 0), plotR = W - (hi > 0 ? valW : 24);
     var pad = (hi - lo) * 0.04 || 1; lo -= lo < 0 ? pad : 0; hi += hi > 0 ? pad : 0;
     var X = function (x) { return plotL + (x - lo) / (hi - lo) * (plotR - plotL); };
     var H = top + rows.length * rowH + bottom;
@@ -594,16 +606,39 @@ ${findings.map((f) => `<li><span class="st st-${f.status}">${f.status}</span><st
         fill: 'none', stroke: v(s.color || ('--s' + (i + 1))), 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
     });
     var cross = el('line', { x1: 0, x2: 0, y1: T, y2: H - B, stroke: v('--axis'), 'stroke-width': 1, visibility: 'hidden' }, svg);
-    var hit = el('rect', { 'class': 'hit', x: L, y: T, width: W - L - R, height: H - T - B, tabindex: 0, 'aria-label': opts.aria }, svg);
+    var hit = el('rect', { 'class': 'hit', x: L, y: T, width: W - L - R, height: H - T - B, tabindex: 0, role: 'slider',
+      'aria-label': opts.aria + ' (use left/right arrows or tap to inspect)', 'aria-valuemin': x0.toFixed(2), 'aria-valuemax': x1.toFixed(2), 'aria-valuenow': x0.toFixed(2) }, svg);
     function at(s, x) { var best = null, bd = Infinity; s.points.forEach(function (p) { var d = Math.abs(p[0] - x); if (d < bd) { bd = d; best = p; } }); return best; }
+    var curX = (x0 + x1) / 2;
+    function inspectAt(x, evt) {
+      curX = Math.max(x0, Math.min(x1, x));
+      var p0 = at(series[0], curX); cross.setAttribute('x1', X(p0[0])); cross.setAttribute('x2', X(p0[0])); cross.setAttribute('visibility', 'visible');
+      hit.setAttribute('aria-valuenow', p0[0].toFixed(2));
+      var anchor = evt;
+      if (!anchor || anchor.clientX == null) {
+        var sr = svg.getBoundingClientRect();
+        anchor = { clientX: sr.left + X(p0[0]) * (sr.width / W), clientY: sr.top + T + 18, target: hit };
+      }
+      showTip(anchor, p0[0].toFixed(2) + ' s', series.map(function (s, i) { var p = at(s, curX); return { name: s.name, value: fmt(p[1]) + ' ' + (opts.unit || 'dB'), color: v(s.color || ('--s' + (i + 1))) }; }));
+    }
     function move(e) {
       var r = svg.getBoundingClientRect(), x = x0 + ((e.clientX - r.left) * (W / r.width) - L) / (W - L - R) * (x1 - x0);
-      x = Math.max(x0, Math.min(x1, x));
-      var p0 = at(series[0], x); cross.setAttribute('x1', X(p0[0])); cross.setAttribute('x2', X(p0[0])); cross.setAttribute('visibility', 'visible');
-      showTip(e, p0[0].toFixed(2) + ' s', series.map(function (s, i) { var p = at(s, x); return { name: s.name, value: fmt(p[1]) + ' ' + (opts.unit || 'dB'), color: v(s.color || ('--s' + (i + 1))) }; }));
+      inspectAt(x, e);
     }
-    hit.addEventListener('pointermove', move);
-    hit.addEventListener('pointerleave', function () { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+    hit.addEventListener('pointermove', function (e) { if (e.pointerType !== 'touch') move(e); });
+    hit.addEventListener('pointerdown', function (e) { e.stopPropagation(); move(e); });
+    hit.addEventListener('click', function (e) { e.stopPropagation(); move(e); });
+    hit.addEventListener('pointerleave', function (e) { if (e.pointerType !== 'touch') { cross.setAttribute('visibility', 'hidden'); hideTip(); } });
+    hit.addEventListener('focus', function () { inspectAt(curX, null); });
+    hit.addEventListener('blur', function () { cross.setAttribute('visibility', 'hidden'); hideTip(); });
+    hit.addEventListener('keydown', function (e) {
+      var step = (x1 - x0) / 25;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); inspectAt(curX - step, null); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); inspectAt(curX + step, null); }
+      else if (e.key === 'Home') { e.preventDefault(); inspectAt(x0, null); }
+      else if (e.key === 'End') { e.preventDefault(); inspectAt(x1, null); }
+      else if (e.key === 'Escape') { cross.setAttribute('visibility', 'hidden'); hideTip(); }
+    });
   }
 
   function draw() {
@@ -628,7 +663,10 @@ ${findings.map((f) => `<li><span class="st st-${f.status}">${f.status}</span><st
   draw();
   var tmr = null;
   window.addEventListener('resize', function () { clearTimeout(tmr); tmr = setTimeout(draw, 120); });
-  window.addEventListener('scroll', hideTip, { passive: true });
+  document.addEventListener('click', hideTip);
+  window.addEventListener('scroll', function () {
+    if (Math.abs(window.scrollY - lastScrollY) > 24) { hideTip(); lastScrollY = window.scrollY; }
+  }, { passive: true });
 })();
 </script>
 </body>
