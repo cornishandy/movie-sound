@@ -930,9 +930,11 @@ if (page) {
   const spectrum = page.getElementById('spectrum');
   const latencyEl = page.getElementById('latency');
   let delayMeter = null;
+  let delayMeterLoading = false;
   function clearDelayMeter() {
     delayMeter?.stop();
     delayMeter = null;
+    delayMeterLoading = false;
     if (latencyEl) latencyEl.textContent = 'Bridge delay —';
   }
 
@@ -942,9 +944,14 @@ if (page) {
     try {
       const track = stream.getAudioTracks()[0];
       if (!isBlackHoleDevice(track)) return;
+      delayMeterLoading = true;
       const { startDelayMeter } = await import('./delay-meter.js');
       if (ctx === state.ctx && state.running) delayMeter = startDelayMeter(ctx, track, state.graph);
-    } catch { /* Optional measurement must never interrupt playback. */ }
+    } catch {
+      // Optional measurement must never interrupt playback.
+    } finally {
+      if (ctx === state.ctx) delayMeterLoading = false;
+    }
   }
   const levelerEl = page.getElementById('meter-leveler');
   const matchEl = page.getElementById('meter-match');
@@ -1448,8 +1455,9 @@ if (page) {
     if (state.running && state.ctx && latencyEl) {
       const delay = delayMeter?.ms;
       const output = latencyReadout(state.ctx).outputLatency;
+      const waiting = delayMeterLoading || (delayMeter && !delayMeter.unavailable);
       const text = delay != null ? 'Bridge delay ≈ ' + delay + ' ms'
-        : delayMeter && !delayMeter.unavailable ? 'Bridge delay — waiting for a match'
+        : waiting ? 'Bridge delay — waiting for a match'
         : 'Output only ' + (output == null ? '—' : '≈ ' + Math.round(output * 1000) + ' ms');
       if (latencyEl.textContent !== text) latencyEl.textContent = text;
     }

@@ -50,6 +50,7 @@ test('silence, repeating tones, unrelated signals and impossible timestamps give
 
 test('a passive stereo tap measures across both clocks, expires and releases every frame', async t => {
   let now = 1000, sample, closed = 0, cancelled = 0, next = 0;
+  const backlog = 16;
   const track = { readyState: 'live', muted: false };
   const connections = new Set();
   const node = () => ({
@@ -69,6 +70,8 @@ test('a passive stereo tap measures across both clocks, expires and releases eve
   };
   const reader = {
     async read() {
+      // A full queue of old frames from the previous burst can be discarded.
+      if (closed < backlog) return { value: { timestamp: 0, close() { closed++; } } };
       const start = next;
       next += 480;
       now += 10;
@@ -95,7 +98,7 @@ test('a passive stereo tap measures across both clocks, expires and releases eve
   const meter = startDelayMeter(ctx, track, { outputSum: node(), directPassThroughGain: node() });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(connections.size, 2);
-  assert.equal(closed, 40);
+  assert.equal(closed, backlog + 40);
   assert.equal(meter.ms, 17 + 24);
   track.muted = true;
   assert.equal(meter.ms, null);
@@ -106,8 +109,42 @@ test('a passive stereo tap measures across both clocks, expires and releases eve
   meter.stop();
   meter.stop();
   await pending;
-  assert.equal(closed, 41);
+  assert.equal(closed, backlog + 41);
   assert.equal(cancelled, 1);
   assert.equal(connections.size, 0);
   assert.equal(meter.ms, null);
+});
+
+test('incompatible capture clocks disable only the meter and close every skipped frame', async t => {
+  let now = 5000, age, reads, closed, cancelled, cleared;
+  const ctx = { state: 'running', createAnalyser: () => ({}) };
+  const node = { connect() {}, disconnect() {} };
+  const track = { readyState: 'live', muted: false };
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setInterval', () => 23);
+  t.mock.method(globalThis, 'clearInterval', () => { cleared++; });
+  globalThis.MediaStreamTrackProcessor = class {
+    readable = { getReader: () => ({
+      async read() {
+        now += 10;
+        reads++;
+        return { value: { timestamp: (now - age) * 1000, close() { closed++; } } };
+      },
+      async cancel() { cancelled++; }
+    }) };
+  };
+  t.after(() => { delete globalThis.MediaStreamTrackProcessor; });
+  for (const [clockAge, expectedReads] of [[5000, 33], [-5000, 1]]) {
+    age = clockAge;
+    reads = closed = cancelled = cleared = 0;
+    const meter = startDelayMeter(ctx, track, { outputSum: node, directPassThroughGain: node });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(meter.unavailable, true);
+    assert.equal(meter.ms, null);
+    assert.equal(reads, expectedReads);
+    assert.equal(closed, reads);
+    assert.equal(cancelled, 1);
+    assert.equal(cleared, 1);
+    assert.equal(track.readyState, 'live');
+  }
 });

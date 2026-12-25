@@ -3,6 +3,7 @@
 const RATE = 8000;
 const WINDOW_MS = 400;
 const PERIOD_MS = 2000;
+const QUEUE_FRAMES = 16;
 
 // Average into 1/8 ms bins at either sample rate, then take first differences
 // so a loud bass note doesn't mask the more distinctive parts of the signal.
@@ -80,8 +81,9 @@ export function startDelayMeter(ctx, track, graph) {
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 32768;
   const outputs = [graph.outputSum, graph.directPassThroughGain];
-  const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 16 }).readable.getReader();
+  const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: QUEUE_FRAMES }).readable.getReader();
   let stopped = false, busy = false, timer, lastMs = null, updated = 0;
+  let staleFrames = 0;
 
   function stop() {
     if (stopped) return;
@@ -109,7 +111,13 @@ export function startDelayMeter(ctx, track, graph) {
           // relative to this page, and restart on gaps or format changes.
           const age = performance.now() - ms;
           if (!Number.isFinite(ms) || age < -100) return stop();
-          if (age > 100) continue;
+          if (age > 100) {
+            // Allow a backlog to drain. If even fresh frames look old, the
+            // capture clock cannot be compared with the page's clock.
+            if (++staleFrames > 2 * QUEUE_FRAMES) return stop();
+            continue;
+          }
+          staleFrames = 0;
           if (!input || rate !== frame.sampleRate || Math.abs(ms - startMs - count * 1000 / rate) > 1) {
             startMs = ms;
             rate = frame.sampleRate;
