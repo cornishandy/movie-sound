@@ -28,7 +28,9 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 
 - **Double-click Movie Sound.** The Mac's sound goes through the bridge page, which starts and stays open in Chrome. Double-click again and the sound goes straight to the DAC; the page closes and its server stops.
 - **Change the EQ in the Tidal extension's popup.** Movie Sound follows the preset and the sliders as you change them, saved or not. Pitch stays off, as it does for video in the extension. To pick a preset on the bridge page instead, untick **Follow Chrome** there; tick it again to go back to following.
-- **Lip sync:** the bridge page's clap button plays a click with a flash, so you can check the delay by eye and ear.
+- **Bridge delay** estimates the time from BlackHole capture to audio output in Movie mode. Read it in real milliseconds at any film speed. The meter cannot see the screen or measure delay added inside a TV or speakers. It leaves playback timing and sound unchanged.
+- **Waiting for a match** means the meter needs a distinctive stretch of sound. Silence and repeating tones can give ambiguous results. **Output only** shows Chrome's output estimate when the full measurement is unavailable.
+- **Save levels** includes the latest bridge delay in milliseconds with each level reading, or a blank value when unknown. The estimate updates roughly every two seconds. **Lip-sync clap** starts inside the bridge, so it skips BlackHole capture.
 
 ## What it touches
 
@@ -41,7 +43,7 @@ Your music EQ, for films in Safari. Movie Sound sends the Mac's sound through a 
 
 | Folder | What's in it |
 |---|---|
-| `bridge/` | The bridge page: `bridge.js` (the EQ chain, device picking, Follow Chrome), `index.html`, the two audio worklets (byte copies from the Tidal extension), `server.mjs`, and `chrome-settings.js` (a saved copy of the presets, used when the extension isn't linked). |
+| `bridge/` | The bridge page: `bridge.js` (the EQ chain, device picking, Follow Chrome), `delay-meter.js` (local timing estimates), `index.html`, the two audio worklets (byte copies from the Tidal extension), `server.mjs`, and `chrome-settings.js` (a saved copy of the presets, used when the extension isn't linked). |
 | `app/` | The double-click app: `Movie Sound.applescript`, `build.sh`, its icon, and a stand-in page for testing the Start press without audio. |
 | `bin/movie-audio` | `on`, `off`, `status`, `is-on`: switches the sound output, opens or closes the page, and starts or stops the server. |
 | `tools/` | `install.sh`; `import-chrome-audio-settings.mjs` refreshes `bridge/chrome-settings.js` from a read-only copy of Chrome's saved settings; `dsp/` renders the real audio chain offline, which `benchmark-dialogue-clarity.mjs` and the DSP tests use. |

@@ -631,6 +631,7 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
     masterLimiter,
     inputAnalyser,
     outputAnalyser,
+    outputSum,
     ceilingTap,
     hpf: hpfNode,
     input: hpfNode,
@@ -928,6 +929,23 @@ if (page) {
   const clapBtn = page.getElementById('clap');
   const spectrum = page.getElementById('spectrum');
   const latencyEl = page.getElementById('latency');
+  let delayMeter = null;
+  function clearDelayMeter() {
+    delayMeter?.stop();
+    delayMeter = null;
+    if (latencyEl) latencyEl.textContent = 'Bridge delay —';
+  }
+
+  async function observeDelay(ctx, stream, plan) {
+    if (!plan.movieMode || !isBlackHoleDevice({ label: plan.inputLabel }) ||
+        typeof MediaStreamTrackProcessor !== 'function' || typeof ctx.getOutputTimestamp !== 'function') return;
+    try {
+      const track = stream.getAudioTracks()[0];
+      if (!isBlackHoleDevice(track)) return;
+      const { startDelayMeter } = await import('./delay-meter.js');
+      if (ctx === state.ctx && state.running) delayMeter = startDelayMeter(ctx, track, state.graph);
+    } catch { /* Optional measurement must never interrupt playback. */ }
+  }
   const levelerEl = page.getElementById('meter-leveler');
   const matchEl = page.getElementById('meter-match');
   const limiterEl = page.getElementById('meter-limiter');
@@ -1164,6 +1182,7 @@ if (page) {
 
   function stop(reason) {
     runGeneration += 1;
+    clearDelayMeter();
     for (const job of audioJobs) {
       job.dropped = true;
       stopTracks(job.stream);
@@ -1186,6 +1205,7 @@ if (page) {
 
   async function start() {
     runGeneration += 1;
+    clearDelayMeter();
     const myGen = runGeneration;
     // Before any await, so Stop can cancel a restart while permission or setSinkId is pending.
     if (stopBtn) stopBtn.disabled = false;
@@ -1334,6 +1354,7 @@ if (page) {
     applyDynamicsToGraph(state.graph, state.dynamics, state.params);
     state.graph.live = true;
     state.running = true;
+    observeDelay(ctx, stream, plan);
     if (startBtn) startBtn.disabled = true;
     if (stopBtn) stopBtn.disabled = false;
     if (clapBtn) clapBtn.disabled = false;
@@ -1368,7 +1389,9 @@ if (page) {
   if (typeof setInterval === 'function') setInterval(() => {
     if (!state.running || !state.ctx || !state.graph || !state.graph.inputAnalyser) return;
     try {
-      levelLog.push(levelSnapshot(state.graph, state.ctx.sampleRate, currentReductions()));
+      const row = levelSnapshot(state.graph, state.ctx.sampleRate, currentReductions());
+      row.bridgeDelayMs = delayMeter?.ms ?? null;
+      levelLog.push(row);
       if (levelLog.length > LEVEL_LOG_MAX) levelLog.shift();
     } catch (err) { /* analyser not ready */ }
   }, 100);
@@ -1421,14 +1444,14 @@ if (page) {
       if (matchEl) matchEl.textContent = state.meters.trim.toFixed(1) + ' dB';
       if (limiterEl) limiterEl.textContent = limiter.toFixed(1) + ' dB';
       showCeiling(state.dynamics);
-      const read = latencyReadout(state.ctx);
-      if (latencyEl) {
-        const ahead = state.dynamics && state.dynamics.limiter === 'lookahead';
-        latencyEl.textContent = 'AudioContext output latency '
-          + (read.outputLatency == null ? '—' : Math.round(read.outputLatency * 1000) + ' ms')
-          + ' · base ' + (read.baseLatency == null ? '—' : Math.round(read.baseLatency * 1000) + ' ms')
-          + (ahead ? ' · plus look-ahead delay' : '');
-      }
+    }
+    if (state.running && state.ctx && latencyEl) {
+      const delay = delayMeter?.ms;
+      const output = latencyReadout(state.ctx).outputLatency;
+      const text = delay != null ? 'Bridge delay ≈ ' + delay + ' ms'
+        : delayMeter && !delayMeter.unavailable ? 'Bridge delay — waiting for a match'
+        : 'Output only ' + (output == null ? '—' : '≈ ' + Math.round(output * 1000) + ' ms');
+      if (latencyEl.textContent !== text) latencyEl.textContent = text;
     }
     requestAnimationFrame(paint);
   }
