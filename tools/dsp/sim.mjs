@@ -25,13 +25,18 @@ const EXPOSE = `
   wireGraph, applyPresetToGraph, applyDynamicsToGraph, presetParams, normaliseDynamics, DSP_SPEC,
   makeCeilingCurve, makeWarmCurve, FACTORY_PRESETS, STARTUP_PRESET_NAME, STARTUP_DYNAMICS, DEFAULT_DYNAMICS,
   LEVEL_BANDS, CEILING_KNEE, CEILING_MAX,
-  appliedReductions: typeof appliedReductions === 'function' ? appliedReductions : null
+  appliedReductions: typeof appliedReductions === 'function' ? appliedReductions : null,
+  appliedTrim: typeof appliedTrim === 'function' ? appliedTrim : null,
+  validChromeParams: typeof validChromeParams === 'function' ? validChromeParams : null,
+  validChromeDynamics: typeof validChromeDynamics === 'function' ? validChromeDynamics : null,
+  chromeEffectiveParams: typeof chromeEffectiveParams === 'function' ? chromeEffectiveParams : null
 };`;
 
 export function loadBridge({ chromeSettings = true } = {}) {
   const sandbox = {
     console, Math, JSON, Object, Number, Array, String, Boolean, Symbol, Error, TypeError, Promise, Map, Set,
     Float32Array, Float64Array, Uint8Array, Int32Array, isFinite, isNaN, parseFloat, parseInt,
+    setTimeout, clearTimeout,
     // wireGraph calls `new AudioWorkletNode(ctx, name, options)`: hand that to the simulated context.
     AudioWorkletNode: function AudioWorkletNode(ctx, name, options) { return ctx.createWorkletNode(name, options); }
   };
@@ -60,11 +65,45 @@ export function loadWorklets(sampleRate) {
 // ------------------------------------------------------------------ AudioParam and nodes
 
 class Param {
-  constructor(v) { this.value = v; this.defaultValue = v; }
-  setTargetAtTime(v) { this.value = v; }
-  setValueAtTime(v) { this.value = v; }
-  linearRampToValueAtTime(v) { this.value = v; }
-  cancelScheduledValues() {}
+  constructor(v, ctx = null) {
+    this._value = v;
+    this.defaultValue = v;
+    this.ctx = ctx;
+    this._events = [];
+    if (ctx) ctx.params.push(this);
+  }
+  get value() { return this._value; }
+  set value(v) {
+    if (this._value !== v) {
+      this._value = v;
+      if (this.ctx) this.ctx.paramVersion++;
+    }
+  }
+  hasPending() { return this._events.length > 0; }
+  _schedule(v, t) {
+    if (this.ctx && typeof t === 'number' && t > this.ctx.currentTime) {
+      this._events.push({ t, v });
+      this._events.sort((a, b) => a.t - b.t);
+      this.ctx.paramVersion++;
+      return;
+    }
+    this.value = v;
+  }
+  setTargetAtTime(v, t) { this._schedule(v, t); }
+  setValueAtTime(v, t) { this._schedule(v, t); }
+  linearRampToValueAtTime(v, t) { this._schedule(v, t); }
+  cancelScheduledValues(t = 0) {
+    const before = this._events.length;
+    this._events = this._events.filter((e) => e.t < t);
+    if (this.ctx && this._events.length !== before) this.ctx.paramVersion++;
+  }
+  advance(now) {
+    while (this._events.length && this._events[0].t <= now) {
+      const ev = this._events.shift();
+      this._value = ev.v;
+      if (this.ctx) this.ctx.paramVersion++;
+    }
+  }
 }
 
 const ZERO = new Float32Array(BLOCK);
@@ -80,10 +119,33 @@ class Node {
   }
   connect(dest, output = 0, input = 0) {
     while (dest.inputs.length <= input) dest.inputs.push([]);
-    dest.inputs[input].push(this);
+    if (!dest.inputs[input].includes(this)) {
+      dest.inputs[input].push(this);
+      this.ctx.topologyVersion++;
+    }
     return dest;
   }
-  disconnect() { throw new Error('disconnect() is not modelled (the bridge graph never calls it while wiring)'); }
+  disconnect(dest) {
+    if (dest && dest.inputs) {
+      for (const slot of dest.inputs) {
+        const idx = slot.indexOf(this);
+        if (idx >= 0) {
+          slot.splice(idx, 1);
+          this.ctx.topologyVersion++;
+        }
+      }
+      return;
+    }
+    for (const node of this.ctx.nodes) {
+      for (const slot of node.inputs) {
+        const idx = slot.indexOf(this);
+        if (idx >= 0) {
+          slot.splice(idx, 1);
+          this.ctx.topologyVersion++;
+        }
+      }
+    }
+  }
   // Sum of everything connected to input `i`, or null when nothing is connected (an unconnected input).
   mix(i, scratch) {
     const ups = this.inputs[i] || [];
@@ -113,7 +175,7 @@ class SourceNode extends Node {
 }
 
 class GainNode extends Node {
-  constructor(ctx) { super(ctx, 'gain'); this.gain = new Param(1); this.scratch = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; }
+  constructor(ctx) { super(ctx, 'gain'); this.gain = new Param(1, ctx); this.scratch = [new Float32Array(BLOCK), new Float32Array(BLOCK)]; }
   render() {
     const x = this.mix(0, this.scratch) || [ZERO, ZERO];
     const g = this.gain.value, [oL, oR] = this.out;
@@ -176,7 +238,7 @@ class BiquadNode extends Node {
   constructor(ctx) {
     super(ctx, 'biquad');
     this.type = 'lowpass';
-    this.frequency = new Param(350); this.Q = new Param(1); this.gain = new Param(0); this.detune = new Param(0);
+    this.frequency = new Param(350, ctx); this.Q = new Param(1, ctx); this.gain = new Param(0, ctx); this.detune = new Param(0, ctx);
     this.state = [[0, 0, 0, 0], [0, 0, 0, 0]];
     this.key = ''; this.c = null;
     this.scratch = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
@@ -349,8 +411,8 @@ export class CompressorKernel {
 class CompressorNode extends Node {
   constructor(ctx) {
     super(ctx, 'compressor');
-    this.threshold = new Param(-24); this.knee = new Param(30); this.ratio = new Param(12);
-    this.attack = new Param(0.003); this.release = new Param(0.25);
+    this.threshold = new Param(-24, ctx); this.knee = new Param(30, ctx); this.ratio = new Param(12, ctx);
+    this.attack = new Param(0.003, ctx); this.release = new Param(0.25, ctx);
     this.reduction = 0;
     this.kernel = new CompressorKernel(ctx.sampleRate);
     this.scratch = [new Float32Array(BLOCK), new Float32Array(BLOCK)];
@@ -433,25 +495,46 @@ class WorkletNode extends Node {
   constructor(ctx, name, options = {}) {
     super(ctx, 'worklet:' + name);
     this.name = name;
-    this.port = { onmessage: null, postMessage() {} };
-    this.parameters = new Map([['semitones', new Param(0)]]);
+    this.options = options;
+    this.port = {
+      onmessage: null,
+      postMessage: (data) => {
+        if (this.processor && this.processor.port && typeof this.processor.port.onmessage === 'function') {
+          this.processor.port.onmessage({ data });
+        }
+      }
+    };
+    this.parameters = new Map();
+    this.paramBufs = {};
     const n = options.numberOfInputs == null ? 1 : options.numberOfInputs;
     this.inputs = Array.from({ length: n }, () => []);
     this.scratches = Array.from({ length: n }, () => [new Float32Array(BLOCK), new Float32Array(BLOCK)]);
     const Cls = ctx.worklets[name];
-    if (name === 'pitch-shifter') { this.processor = null; return; } // parked in movie mode (asserted at render)
+    if (name === 'pitch-shifter') {
+      this.parameters.set('semitones', new Param(0, ctx));
+      this.paramBufs.semitones = new Float32Array(1);
+      this.processor = null;
+      return; // parked in movie mode (asserted at render)
+    }
     if (!Cls) throw new Error('no processor registered as ' + name);
-    this.processor = new Cls();
+    const descs = typeof Cls.parameterDescriptors !== 'undefined' ? Cls.parameterDescriptors : [];
+    for (const d of descs || []) {
+      this.parameters.set(d.name, new Param(d.defaultValue ?? 0, ctx));
+      this.paramBufs[d.name] = new Float32Array(1);
+    }
+    this.processor = new Cls(options);
     this.processor.port.postMessage = (data) => { if (typeof this.port.onmessage === 'function') this.port.onmessage({ data }); };
   }
   render() {
     const [oL, oR] = this.out;
-    if (!this.processor) { oL.fill(0); oR.fill(0); return; }
+    oL.fill(0); oR.fill(0);
+    if (!this.processor) return;
     const ins = this.inputs.map((_, i) => {
       const m = this.mix(i, this.scratches[i]);
       return m ? [m[0], m[1]] : [];
     });
-    this.processor.process(ins, [[oL, oR]], {});
+    for (const [k, p] of this.parameters) this.paramBufs[k][0] = p.value;
+    this.processor.process(ins, [[oL, oR]], this.paramBufs);
   }
 }
 
@@ -490,9 +573,17 @@ export class SimContext {
     this.currentTime = 0;
     this.state = 'running';
     this.nodes = [];
+    this.params = [];
+    this.topologyVersion = 0;
+    this.paramVersion = 0;
     this.worklets = loadWorklets(sampleRate);
     this.audioWorklet = { addModule: async () => {} };
     this.destination = new Destination(this);
+  }
+  advanceParams() {
+    for (const p of this.params) {
+      if (p.hasPending()) p.advance(this.currentTime);
+    }
   }
   createGain() { return new GainNode(this); }
   createBiquadFilter() { return new BiquadNode(this); }
@@ -504,13 +595,13 @@ export class SimContext {
 }
 
 // Processing order: everything upstream of the destination, inputs first. With `prune`, nodes whose every path to
-// the destination passes through a gain of exactly 0 are skipped (they can't change the output).
+// the destination passes through a gain of exactly 0 (with no scheduled fade-in pending) are skipped.
 function renderOrder(ctx, prune) {
   const order = [], seen = new Set();
   const visit = (node) => {
     if (seen.has(node)) return;
     seen.add(node);
-    if (!(prune && node.kind === 'gain' && node.gain.value === 0)) {
+    if (!(prune && node.kind === 'gain' && node.gain.value === 0 && !node.gain.hasPending())) {
       for (const slot of node.inputs) for (const up of slot) visit(up);
     }
     order.push(node);
@@ -526,25 +617,36 @@ export function renderChain(bridge, params, dynamics, L, R, { sampleRate = 48000
   const ctx = new SimContext(sampleRate);
   for (const name of missing) delete ctx.worklets[name];
   const source = ctx.createSource();
-  const meters = { band: 0, trim: 0, lookahead: 0, error: null, worklets: true };
+  const meters = { guard: 0, band: 0, trim: 0, lookahead: 0, error: null, worklets: true };
   const graph = bridge.wireGraph(ctx, source, params, dynamics, meters, movieMode);
   if (meters.error && !missing.length) throw new Error('worklet failed to load: ' + meters.error);
   if (graph.pitchWetGain && graph.pitchWetGain.gain.value !== 0) throw new Error('pitch shifting is not modelled (movie mode keeps it parked)');
   source.L = L; source.R = R;
-  const order = renderOrder(ctx, prune);
-  const analysers = taps ? ctx.nodes.filter((n) => n.kind === 'analyser' && n.inputs[0].length && n.inputs[0].every((u) => order.includes(u))) : [];
+  let order = [];
+  let analysers = [];
+  let orderKey = '';
+  const syncOrder = () => {
+    const key = ctx.topologyVersion + ':' + ctx.paramVersion;
+    if (key === orderKey) return;
+    orderKey = key;
+    order = renderOrder(ctx, prune);
+    analysers = taps ? ctx.nodes.filter((n) => n.kind === 'analyser' && n.inputs[0].length && n.inputs[0].every((u) => order.includes(u))) : [];
+  };
+  syncOrder();
   const frames = L.length;
   const blocks = Math.ceil(frames / BLOCK);
   const outL = new Float32Array(blocks * BLOCK), outR = new Float32Array(blocks * BLOCK);
   const trace = [];
   for (let b = 0; b < blocks; b++) {
+    ctx.advanceParams();
+    syncOrder();
     for (const node of order) node.render();
     for (const a of analysers) a.render();
     outL.set(ctx.destination.out[0], b * BLOCK); outR.set(ctx.destination.out[1], b * BLOCK);
     ctx.currentTime = ((b + 1) * BLOCK) / sampleRate;
     if (onBlock) onBlock(b, graph, meters);
     if ((b + 1) % 16 === 0) {
-      trace.push({ t: ctx.currentTime, lookahead: meters.lookahead, band: meters.band, trim: meters.trim,
+      trace.push({ t: ctx.currentTime, lookahead: meters.lookahead, band: meters.band, guard: meters.guard, trim: meters.trim,
                    comp: -graph.autoBalanceComp.reduction, fast: -graph.masterLimiter.reduction });
     }
   }

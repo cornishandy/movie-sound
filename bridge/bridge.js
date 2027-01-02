@@ -47,6 +47,22 @@ export const DSP_SPEC = {
 export const CEILING_KNEE = DSP_SPEC.ceilingKnee;
 export const CEILING_MAX = DSP_SPEC.ceilingMax;
 
+// Web Audio high-pass Q is in dB. The original 0.707 value stays exactly as shipped.
+// The two Butterworth pairs together give -3 dB at cutoff and 24 dB/octave below.
+const STEEP_Q = [0.541196100146197, 1.306562964876377].map((q) => 20 * Math.log10(q));
+
+function filterSettings(p, off) {
+  const tight = p.bassShape === 'tight';
+  const gain = off.bass ? 0 : (p.bass || 0);
+  return {
+    hpf: off.hpf ? 20 : (p.hpf || 30),
+    steep: !off.hpf && p.hpfSlope === 24,
+    shelf: tight ? 100 : p.bassShape === 'deep' ? 80 : DSP_SPEC.bass.frequency,
+    first: tight ? gain / 2 : gain,
+    second: tight ? gain / 2 : 0
+  };
+}
+
 export function audioContextOptions(movieMode) {
   return movieMode
     ? { latencyHint: 'interactive', sampleRate: 96000 }
@@ -324,6 +340,7 @@ export function makeWarmCurve(points = 8193) {
 export function normaliseDynamics(d) {
   const x = d || {};
   return {
+    ...(x.bassGuard === true ? { bassGuard: true } : {}),
     leveler: ['full', 'slow', 'bass'].includes(x.leveler) ? x.leveler : 'full',
     match: x.match === true,
     limiter: ['fast', 'lookahead'].includes(x.limiter) ? x.limiter : 'fast',
@@ -354,7 +371,9 @@ export function presetParams(name) {
     gain: src.gain,
     semitones: src.semitones,
     autoBalance: src.autoBalance !== false,
-    bypass: src.bypass === true
+    bypass: src.bypass === true,
+    ...(src.hpfSlope === 24 ? { hpfSlope: 24 } : {}),
+    ...(src.bassShape === 'tight' || src.bassShape === 'deep' ? { bassShape: src.bassShape } : {})
   };
 }
 
@@ -364,6 +383,8 @@ export function presetParams(name) {
 // A value outside them is refused, never clamped.
 export const CHROME_PARAM_RANGES = { bass: [0, 56], hpf: [20, 200], mid: [-24, 24], high: [-24, 24], gain: [0.5, 2.5], semitones: [-12, 12] };
 const DYNAMICS_CHOICES = { leveler: ['full', 'slow', 'bass'], limiter: ['fast', 'lookahead'], ceiling: ['clean', 'warm'] };
+const BASS_SHAPES = ['classic', 'tight', 'deep'];
+const HPF_SLOPES = [12, 24];
 const isPlainObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 
 // Checked before chromeEffectiveParams, whose `|| 30`-style defaults would otherwise turn a broken value into a different sound.
@@ -377,6 +398,8 @@ export function validChromeParams(p) {
   for (const key of ['autoBalance', 'bypass']) {
     if (own(p, key) && typeof p[key] !== 'boolean') return false;
   }
+  if (own(p, 'bassShape') && p.bassShape != null && !BASS_SHAPES.includes(p.bassShape)) return false;
+  if (own(p, 'hpfSlope') && p.hpfSlope != null && !HPF_SLOPES.includes(p.hpfSlope)) return false;
   if (own(p, 'stageBypass') && p.stageBypass != null) {
     if (!isPlainObject(p.stageBypass)) return false;
     if (Object.values(p.stageBypass).some((v) => typeof v !== 'boolean')) return false;
@@ -390,7 +413,9 @@ export function validChromeDynamics(d) {
   for (const [key, choices] of Object.entries(DYNAMICS_CHOICES)) {
     if (own(d, key) && !choices.includes(d[key])) return false;
   }
-  return !own(d, 'match') || typeof d.match === 'boolean';
+  if (own(d, 'match') && typeof d.match !== 'boolean') return false;
+  if (own(d, 'bassGuard') && typeof d.bassGuard !== 'boolean') return false;
+  return true;
 }
 
 // The sound a saved setting makes, with the extension's stage switches applied the way offscreen.js applies them
@@ -417,7 +442,9 @@ export function chromeEffectiveParams(p) {
     gain: off.gain ? 1 : round(p.gain || 1),
     semitones: off.pitch || !isFinite(st) ? 0 : Math.max(-12, Math.min(12, st)),
     autoBalance: !off.comp,
-    bypass: p.bypass === true
+    bypass: p.bypass === true,
+    ...(!off.hpf && p.hpfSlope === 24 ? { hpfSlope: 24 } : {}),
+    ...(!off.bass && (p.bassShape === 'tight' || p.bassShape === 'deep') ? { bassShape: p.bassShape } : {})
   };
 }
 
@@ -454,8 +481,80 @@ export function chromeFollowCandidate(msg) {
   };
 }
 
+// Schedule a worklet's k-rate `active` AudioParam: wake immediately, or park after the 20 ms parallel
+// crossfade decays below -90 dB (250 ms) so parking never truncates an active audio tail.
+// Idempotent when wantActive is unchanged so slider drags never postpone a pending park.
+function scheduleWorkletActive(node, wantActive, now, immediate) {
+  const param = node && node.parameters && typeof node.parameters.get === 'function' ? node.parameters.get('active') : null;
+  if (!param) return;
+  const want = !!wantActive;
+  if (immediate || typeof param.setValueAtTime !== 'function') {
+    if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(now);
+    param.value = want ? 1 : 0;
+    node.__b1Want = want;
+    return;
+  }
+  if (want) {
+    if (node.__b1Want === true && param.value > 0.5) return;
+    if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(now);
+    param.setValueAtTime(1, now);
+    node.__b1Want = true;
+  } else {
+    if (node.__b1Want === false) return;
+    if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(now);
+    param.setValueAtTime(0, now + 0.25);
+    node.__b1Want = false;
+  }
+}
+
+function scheduleCrossfade(wetParam, dryParam, wantWet, readyAt, now, immediate, graph) {
+  if (wantWet && !immediate && readyAt > now && wetParam && dryParam
+      && typeof wetParam.cancelScheduledValues === 'function'
+      && typeof wetParam.setValueAtTime === 'function'
+      && typeof wetParam.setTargetAtTime === 'function') {
+    wetParam.cancelScheduledValues(now);
+    wetParam.setValueAtTime(wetParam.value, now);
+    wetParam.setTargetAtTime(1, readyAt, ROUTE_RAMP);
+    dryParam.cancelScheduledValues(now);
+    dryParam.setValueAtTime(dryParam.value, now);
+    dryParam.setTargetAtTime(0, readyAt, ROUTE_RAMP);
+    return;
+  }
+  if (!immediate) {
+    for (const p of [wetParam, dryParam]) {
+      if (p && typeof p.cancelScheduledValues === 'function' && typeof p.setValueAtTime === 'function') {
+        p.cancelScheduledValues(now);
+        p.setValueAtTime(p.value, now);
+      }
+    }
+  }
+  setAudioParam(wetParam, wantWet ? 1 : 0, graph);
+  setAudioParam(dryParam, wantWet ? 0 : 1, graph);
+}
+
+function disposeGraph(graph) {
+  if (!graph) return;
+  graph.disposed = true;
+  if (graph.warmDisconnectTimer && typeof clearTimeout === 'function') {
+    clearTimeout(graph.warmDisconnectTimer);
+    graph.warmDisconnectTimer = null;
+  }
+  const nodes = [
+    graph.pitchNode,
+    graph.bandLevelerNode,
+    graph.matchNode,
+    graph.lookaheadNode,
+    graph.guard && graph.guard.voice,
+    graph.guard && graph.guard.bass
+  ];
+  for (const n of nodes) {
+    if (n && n.port) n.port.onmessage = null;
+  }
+}
+
 function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
   const dyn = normaliseDynamics(dynamics);
+  if (meters && typeof meters.guard !== 'number') meters.guard = 0;
   const off = {
     hpf: false,
     bass: false,
@@ -470,11 +569,26 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
   const pitchWetGain = ctx.createGain();
   const directPassThroughGain = ctx.createGain();
   const dspPathGain = ctx.createGain();
+  const hpfIn = ctx.createGain();
 
   const hpfNode = ctx.createBiquadFilter();
   hpfNode.type = DSP_SPEC.hpf.type;
   hpfNode.frequency.value = off.hpf ? 20 : params.hpf;
   hpfNode.Q.value = DSP_SPEC.hpf.Q;
+
+  const filters = {
+    normal: ctx.createGain(),
+    steep: ctx.createGain(),
+    pair: STEEP_Q.map((q) => {
+      const hp = ctx.createBiquadFilter();
+      hp.type = DSP_SPEC.hpf.type;
+      hp.Q.value = q;
+      return hp;
+    }),
+    second: ctx.createBiquadFilter()
+  };
+  filters.second.type = DSP_SPEC.bass.type;
+  filters.second.frequency.value = 100;
 
   const bassNode = ctx.createBiquadFilter();
   bassNode.type = DSP_SPEC.bass.type;
@@ -535,31 +649,37 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
   const ceilingTap = ctx.createAnalyser();
   ceilingTap.fftSize = 4096;
   ceilingTap.smoothingTimeConstant = 0;
+  // B1: match 48 kHz bin resolution (5.86 Hz/bin) at 96 kHz.
+  const analyserFft = ctx.sampleRate > 48000 ? 16384 : 8192;
   const inputAnalyser = ctx.createAnalyser();
-  inputAnalyser.fftSize = 8192;
+  inputAnalyser.fftSize = analyserFft;
   inputAnalyser.smoothingTimeConstant = 0.75;
   const outputAnalyser = ctx.createAnalyser();
-  outputAnalyser.fftSize = 8192;
+  outputAnalyser.fftSize = analyserFft;
   outputAnalyser.smoothingTimeConstant = 0.75;
 
+  let graph = null;
   let pitchNode = null;
   let bandLevelerNode = null;
   let matchNode = null;
   let lookaheadNode = null;
-  const makeDyn = (name, numberOfInputs) => {
+  const makeDyn = (name, numberOfInputs, processorOptions = null) => {
     try {
       const node = new AudioWorkletNode(ctx, name, {
         numberOfInputs,
         numberOfOutputs: 1,
         outputChannelCount: [2],
         channelCount: 2,
-        channelCountMode: 'explicit'
+        channelCountMode: 'explicit',
+        ...(processorOptions ? { processorOptions } : {})
       });
       node.port.onmessage = (event) => {
+        if (!graph || graph.disposed) return;
         const data = event.data || {};
-        if (name === 'band-leveler' && typeof data.red === 'number') meters.band = data.red;
-        if (name === 'lookahead-limiter' && typeof data.red === 'number') meters.lookahead = data.red;
-        if (name === 'loudness-match' && typeof data.trim === 'number') meters.trim = data.trim;
+        if (name === 'bass-guard' && typeof data.red === 'number') meters.guard = graph.guardActive ? data.red : 0;
+        if (name === 'band-leveler' && typeof data.red === 'number') meters.band = graph.bandActive ? data.red : 0;
+        if (name === 'lookahead-limiter' && typeof data.red === 'number') meters.lookahead = graph.lookaheadActive ? data.red : 0;
+        if (name === 'loudness-match' && typeof data.trim === 'number') meters.trim = graph.matchActive ? data.trim : 0;
       };
       return node;
     } catch (err) {
@@ -567,24 +687,51 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
       return null;
     }
   };
+  const guard = {
+    voice: null,
+    bass: null,
+    voiceGain: ctx.createGain(),
+    wet: ctx.createGain(),
+    dry: ctx.createGain(),
+    sum: ctx.createGain(),
+    ready: false
+  };
   if (meters.worklets) {
     try { pitchNode = new AudioWorkletNode(ctx, 'pitch-shifter'); } catch (err) { meters.error = err.message; }
     bandLevelerNode = makeDyn('band-leveler', 1);
+    guard.voice = makeDyn('voice-leveler', 1);
+    guard.bass = makeDyn('bass-guard', 1);
+    guard.ready = !!(guard.voice && guard.bass);
     matchNode = makeDyn('loudness-match', 2);
-    lookaheadNode = makeDyn('lookahead-limiter', 1);
+    lookaheadNode = makeDyn('lookahead-limiter', 1, { truePeak: true });
+  }
+  if (guard.ready) {
+    guard.voice.onprocessorerror = guard.bass.onprocessorerror = () => {
+      guard.ready = false;
+      if (!graph || graph.disposed) return;
+      meters.error = 'Bass guard unavailable';
+      applyRouting(graph, graph.params || params, graph.dynamics || dyn);
+    };
   }
 
   source.connect(directPassThroughGain);
   source.connect(dspPathGain);
   dspPathGain.connect(pitchDryGain);
-  pitchDryGain.connect(hpfNode);
+  pitchDryGain.connect(hpfIn);
   if (pitchNode) {
     dspPathGain.connect(pitchNode);
     pitchNode.connect(pitchWetGain);
-    pitchWetGain.connect(hpfNode);
+    pitchWetGain.connect(hpfIn);
   }
-  hpfNode.connect(bassNode);
-  bassNode.connect(midNode);
+  hpfIn.connect(hpfNode);
+  hpfIn.connect(filters.pair[0]);
+  hpfNode.connect(filters.normal);
+  filters.normal.connect(bassNode);
+  filters.pair[0].connect(filters.pair[1]);
+  filters.pair[1].connect(filters.steep);
+  filters.steep.connect(bassNode);
+  bassNode.connect(filters.second);
+  filters.second.connect(midNode);
   midNode.connect(highNode);
   highNode.connect(autoBalanceComp);
   autoBalanceComp.connect(autoBalanceWetGain);
@@ -605,11 +752,21 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
     matchNode.connect(matchWetGain);
     matchWetGain.connect(volumeGain);
   }
-  volumeGain.connect(masterLimiter);
+  if (guard.ready) {
+    highNode.connect(guard.voice);
+    guard.voice.connect(guard.voiceGain);
+    guard.voiceGain.connect(levelerOut);
+    volumeGain.connect(guard.bass);
+    guard.bass.connect(guard.wet);
+    guard.wet.connect(guard.sum);
+  }
+  volumeGain.connect(guard.dry);
+  guard.dry.connect(guard.sum);
+  guard.sum.connect(masterLimiter);
   masterLimiter.connect(limiterFastGain);
   limiterFastGain.connect(limiterOut);
   if (lookaheadNode) {
-    volumeGain.connect(lookaheadNode);
+    guard.sum.connect(lookaheadNode);
     lookaheadNode.connect(lookaheadGain);
     lookaheadGain.connect(limiterOut);
   }
@@ -617,25 +774,35 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
   outputCeiling.connect(ceilingCleanGain);
   ceilingCleanGain.connect(outputSum);
   limiterOut.connect(warmPreGain);
-  warmPreGain.connect(warmShaper);
+  // B1: connect 4x oversampled warmShaper only while Warm ceiling is active.
+  let warmConnected = false;
+  if (params.bypass !== true && dyn.ceiling === 'warm') {
+    warmPreGain.connect(warmShaper);
+    warmConnected = true;
+  }
   warmShaper.connect(ceilingWarmGain);
   ceilingWarmGain.connect(outputSum);
   limiterOut.connect(ceilingTap);
   source.connect(inputAnalyser);
   outputSum.connect(outputAnalyser);
+  directPassThroughGain.connect(outputAnalyser);
   outputSum.connect(ctx.destination);
   directPassThroughGain.connect(ctx.destination);
 
-  const graph = {
+  graph = {
     autoBalanceComp,
     masterLimiter,
     inputAnalyser,
     outputAnalyser,
     outputSum,
     ceilingTap,
-    hpf: hpfNode,
-    input: hpfNode,
+    hpf: hpfIn,
+    input: hpfIn,
     hpfNode,
+    filters,
+    guard,
+    guardActive: false,
+    guardReadyAt: 0,
     bassNode,
     midNode,
     highNode,
@@ -646,12 +813,21 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
     autoBalanceBypassGain,
     bandLevelerGain,
     bandLevelerNode,
+    bandActive: false,
     matchWetGain,
     matchDryGain,
     matchNode,
+    matchActive: false,
     lookaheadGain,
     limiterFastGain,
     lookaheadNode,
+    lookaheadActive: false,
+    lookaheadReadyAt: 0,
+    warmPreGain,
+    warmShaper,
+    warmConnected,
+    warmDisconnectTimer: null,
+    warmReadyAt: 0,
     ceilingWarmGain,
     ceilingCleanGain,
     pitchWetGain,
@@ -659,19 +835,20 @@ function wireGraph(ctx, source, params, dynamics, meters, movieMode = true) {
     pitchNode,
     movieMode,
     pitchPrimed: false,
+    meters,
+    disposed: false,
     // Changes jump while the graph is being set up, and glide once start() marks it live.
     ctx,
     live: false
   };
   if (pitchNode) {
     pitchNode.port.onmessage = ({ data }) => {
-      if (!data || typeof data.primed !== 'boolean') return;
+      if (!data || typeof data.primed !== 'boolean' || graph.disposed) return;
       graph.pitchPrimed = data.primed;
       applyPitchRouting(graph, graph.params || params);
     };
   }
   applyPresetToGraph(graph, params, dyn);
-  applyDynamicsToGraph(graph, dyn, params);
   return graph;
 }
 
@@ -686,6 +863,19 @@ function setAudioParam(param, value, graph, ramp = ROUTE_RAMP) {
     return;
   }
   param.value = value;
+}
+
+function configureFilters(graph, params) {
+  const spec = filterSettings(params || {}, { hpf: false, bass: false });
+  setAudioParam(graph.hpfNode && graph.hpfNode.frequency, spec.hpf, graph, PARAM_RAMP);
+  if (graph.filters) {
+    for (const hp of graph.filters.pair) setAudioParam(hp && hp.frequency, spec.hpf, graph, PARAM_RAMP);
+    setAudioParam(graph.filters.normal && graph.filters.normal.gain, spec.steep ? 0 : 1, graph, PARAM_RAMP);
+    setAudioParam(graph.filters.steep && graph.filters.steep.gain, spec.steep ? 1 : 0, graph, PARAM_RAMP);
+    setAudioParam(graph.filters.second && graph.filters.second.gain, spec.second, graph, PARAM_RAMP);
+  }
+  setAudioParam(graph.bassNode && graph.bassNode.frequency, spec.shelf, graph, PARAM_RAMP);
+  setAudioParam(graph.bassNode && graph.bassNode.gain, spec.first, graph, PARAM_RAMP);
 }
 
 // The parked/starved worklet outputs silence. Open dry immediately before parking
@@ -717,27 +907,138 @@ function applyPitchRouting(graph, params) {
 
 function applyRouting(graph, params, dynamics) {
   const dyn = normaliseDynamics(dynamics);
-  const compOff = params.autoBalance === false;
-  const bypass = params.bypass === true;
-  const useBand = !compOff && dyn.leveler === 'bass' && !!graph.bandLevelerNode;
+  const p = params || {};
+  const compOff = p.autoBalance === false;
+  const bypass = p.bypass === true;
+  const immediate = !graph.live;
+  const now = graph.ctx ? graph.ctx.currentTime : 0;
+
   setAudioParam(graph.dspPathGain && graph.dspPathGain.gain, bypass ? 0 : 1, graph);
   setAudioParam(graph.directPassThroughGain && graph.directPassThroughGain.gain, bypass ? 1 : 0, graph);
-  setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, !compOff && !useBand ? 1 : 0, graph);
+
+  const useGuard = !bypass && !compOff && dyn.bassGuard === true && !!(graph.guard && graph.guard.ready);
+  const wasGuard = !!graph.guardActive;
+  if (graph.guard) {
+    setAudioParam(graph.guard.voiceGain && graph.guard.voiceGain.gain, useGuard ? 1 : 0, graph);
+    scheduleWorkletActive(graph.guard.voice, useGuard, now, immediate);
+    scheduleWorkletActive(graph.guard.bass, useGuard, now, immediate);
+    if (useGuard && !wasGuard && !immediate) {
+      graph.guardReadyAt = now + 0.003; // pre-prime BassGuard's 2 ms delay buffer before crossfading wet in
+    } else if (!useGuard || immediate) {
+      graph.guardReadyAt = 0;
+    }
+    scheduleCrossfade(
+      graph.guard.wet && graph.guard.wet.gain,
+      graph.guard.dry && graph.guard.dry.gain,
+      useGuard,
+      graph.guardReadyAt,
+      now,
+      immediate,
+      graph
+    );
+  }
+  graph.guardActive = useGuard;
+  if (!useGuard && graph.meters) graph.meters.guard = 0;
+
+  const useBand = !bypass && !compOff && !useGuard && dyn.leveler === 'bass' && !!graph.bandLevelerNode;
+  setAudioParam(graph.autoBalanceWetGain && graph.autoBalanceWetGain.gain, !compOff && !useBand && !useGuard ? 1 : 0, graph);
   setAudioParam(graph.autoBalanceBypassGain && graph.autoBalanceBypassGain.gain, compOff ? 1 : 0, graph);
   setAudioParam(graph.bandLevelerGain && graph.bandLevelerGain.gain, useBand ? 1 : 0, graph);
+  scheduleWorkletActive(graph.bandLevelerNode, useBand, now, immediate);
+  graph.bandActive = useBand;
+  if (!useBand && graph.meters) graph.meters.band = 0;
+  if (graph.autoBalanceComp && graph.autoBalanceComp.release) {
+    const release = dyn.leveler === 'slow' ? DSP_SPEC.autoBalance.slowRelease : DSP_SPEC.autoBalance.release;
+    if (graph.autoBalanceComp.release.value !== release) graph.autoBalanceComp.release.value = release;
+  }
+
+  // LoudnessMatch is never parked (even in Bypass) because BS.1770 loudness integration needs ~3 s running history.
+  const useMatch = !bypass && dyn.match && !!graph.matchNode;
   setAudioParam(graph.matchWetGain && graph.matchWetGain.gain, dyn.match && graph.matchNode ? 1 : 0, graph);
   setAudioParam(graph.matchDryGain && graph.matchDryGain.gain, dyn.match && graph.matchNode ? 0 : 1, graph);
-  setAudioParam(graph.lookaheadGain && graph.lookaheadGain.gain, dyn.limiter === 'lookahead' && graph.lookaheadNode ? 1 : 0, graph);
-  setAudioParam(graph.limiterFastGain && graph.limiterFastGain.gain, dyn.limiter === 'lookahead' && graph.lookaheadNode ? 0 : 1, graph);
-  setAudioParam(graph.ceilingWarmGain && graph.ceilingWarmGain.gain, dyn.ceiling === 'warm' ? 1 : 0, graph);
-  setAudioParam(graph.ceilingCleanGain && graph.ceilingCleanGain.gain, dyn.ceiling === 'warm' ? 0 : 1, graph);
-  applyPitchRouting(graph, params);
+  graph.matchActive = useMatch;
+  if (!useMatch && graph.meters) graph.meters.trim = 0;
+
+  // B1: park idle lookahead-limiter; on cold switch-in pre-prime its 5 ms delay buffer for 6 ms.
+  const useLookahead = !bypass && dyn.limiter === 'lookahead' && !!graph.lookaheadNode;
+  const wasLookahead = !!graph.lookaheadActive;
+  scheduleWorkletActive(graph.lookaheadNode, useLookahead, now, immediate);
+  if (!useLookahead && graph.meters) graph.meters.lookahead = 0;
+  if (useLookahead && !wasLookahead && !immediate) {
+    graph.lookaheadReadyAt = now + 0.006;
+  } else if (!useLookahead || immediate) {
+    graph.lookaheadReadyAt = 0;
+  }
+  scheduleCrossfade(
+    graph.lookaheadGain && graph.lookaheadGain.gain,
+    graph.limiterFastGain && graph.limiterFastGain.gain,
+    useLookahead,
+    graph.lookaheadReadyAt,
+    now,
+    immediate,
+    graph
+  );
+  graph.lookaheadActive = useLookahead;
+
+  // B1: connect 4x oversampled warmShaper only when Warm ceiling is active; on cold connect pre-prime 15 ms.
+  const useWarm = !bypass && dyn.ceiling === 'warm';
+  let warmJustConnected = false;
+  if (graph.warmPreGain && graph.warmShaper) {
+    if (useWarm) {
+      if (graph.warmDisconnectTimer && typeof clearTimeout === 'function') {
+        clearTimeout(graph.warmDisconnectTimer);
+        graph.warmDisconnectTimer = null;
+      }
+      if (!graph.warmConnected) {
+        try { graph.warmPreGain.connect(graph.warmShaper); } catch (err) { /* already connected */ }
+        graph.warmConnected = true;
+        warmJustConnected = true;
+      }
+    } else if (graph.warmConnected && immediate) {
+      if (graph.warmDisconnectTimer && typeof clearTimeout === 'function') {
+        clearTimeout(graph.warmDisconnectTimer);
+        graph.warmDisconnectTimer = null;
+      }
+      try { graph.warmPreGain.disconnect(graph.warmShaper); } catch (err) { /* already disconnected */ }
+      graph.warmConnected = false;
+    } else if (graph.warmConnected && !immediate && !graph.warmDisconnectTimer && typeof setTimeout === 'function') {
+      const ctxRef = graph.ctx;
+      const preRef = graph.warmPreGain;
+      const shaperRef = graph.warmShaper;
+      graph.warmDisconnectTimer = setTimeout(() => {
+        graph.warmDisconnectTimer = null;
+        const pNow = graph.params || {};
+        const dNow = graph.dynamics || DEFAULT_DYNAMICS;
+        if (!graph.disposed && graph.ctx === ctxRef && (!ctxRef || ctxRef.state !== 'closed')
+            && (pNow.bypass === true || dNow.ceiling !== 'warm') && graph.warmConnected) {
+          try { preRef.disconnect(shaperRef); } catch (err) { /* already disconnected */ }
+          graph.warmConnected = false;
+        }
+      }, 250);
+    }
+  }
+  if (useWarm && warmJustConnected && !immediate) {
+    graph.warmReadyAt = now + 0.015;
+  } else if (!useWarm || immediate) {
+    graph.warmReadyAt = 0;
+  }
+  scheduleCrossfade(
+    graph.ceilingWarmGain && graph.ceilingWarmGain.gain,
+    graph.ceilingCleanGain && graph.ceilingCleanGain.gain,
+    useWarm,
+    graph.warmReadyAt,
+    now,
+    immediate,
+    graph
+  );
+
+  graph.dynamics = dyn;
+  applyPitchRouting(graph, p);
 }
 
 export function applyPresetToGraph(graph, params, dynamics) {
   if (!graph || !params) return;
-  setAudioParam(graph.hpfNode && graph.hpfNode.frequency, params.hpf, graph, PARAM_RAMP);
-  setAudioParam(graph.bassNode && graph.bassNode.gain, params.bass, graph, PARAM_RAMP);
+  configureFilters(graph, params);
   setAudioParam(graph.midNode && graph.midNode.gain, params.mid, graph, PARAM_RAMP);
   setAudioParam(graph.highNode && graph.highNode.gain, params.high, graph, PARAM_RAMP);
   setAudioParam(graph.volumeGain && graph.volumeGain.gain, params.gain, graph, PARAM_RAMP);
@@ -811,8 +1112,11 @@ export function playClap(ctx, graph) {
 // Level log: numbers only, never audio. Bands in Hz; levels in dBFS (power summed across each band's bins).
 export const LEVEL_BANDS = [['sub', 20, 60], ['bass', 60, 120], ['lowMid', 120, 500], ['mid', 500, 2000], ['presence', 2000, 6000], ['air', 6000, 20000]];
 
+let bandBinsBuf = null;
 function bandLevels(analyser, sampleRate) {
-  const bins = new Float32Array(analyser.frequencyBinCount);
+  const count = analyser.frequencyBinCount;
+  if (!bandBinsBuf || bandBinsBuf.length !== count) bandBinsBuf = new Float32Array(count);
+  const bins = bandBinsBuf;
   analyser.getFloatFrequencyData(bins);
   const hz = sampleRate / analyser.fftSize;
   const out = {};
@@ -826,8 +1130,11 @@ function bandLevels(analyser, sampleRate) {
   return out;
 }
 
+let waveDataBuf = null;
 function waveLevels(analyser) {
-  const data = new Float32Array(analyser.fftSize);
+  const size = analyser.fftSize;
+  if (!waveDataBuf || waveDataBuf.length !== size) waveDataBuf = new Float32Array(size);
+  const data = waveDataBuf;
   analyser.getFloatTimeDomainData(data);
   let peak = 0, sum = 0, clipped = 0;
   for (let i = 0; i < data.length; i++) {
@@ -860,14 +1167,25 @@ export function appliedReductions(graph, params, dynamics, meters) {
   const m = meters || {};
   const g = graph || {};
   if (p.bypass === true) return { leveler: 0, limiter: 0 };
-  const useBand = dyn.leveler === 'bass' && !!g.bandLevelerNode;
+  const useGuard = !!(dyn.bassGuard && g.guard && g.guard.ready);
+  const useBand = !useGuard && dyn.leveler === 'bass' && !!g.bandLevelerNode;
   const useLookahead = dyn.limiter === 'lookahead' && !!g.lookaheadNode;
   const compReduction = Math.max(0, -(g.autoBalanceComp ? g.autoBalanceComp.reduction : 0));
   const fastReduction = Math.max(0, -(g.masterLimiter ? g.masterLimiter.reduction : 0));
   return {
-    leveler: p.autoBalance === false ? 0 : useBand ? (m.band || 0) : compReduction,
+    leveler: p.autoBalance === false ? 0 : useGuard ? (m.guard || 0) : useBand ? (m.band || 0) : compReduction,
     limiter: useLookahead ? (m.lookahead || 0) : fastReduction
   };
+}
+
+// LoudnessMatch stays unparked so its ~3 s BS.1770 history stays warm; never show phantom trim when MATCH or bypass is off.
+export function appliedTrim(graph, params, dynamics, meters) {
+  const dyn = normaliseDynamics(dynamics);
+  const p = params || {};
+  const m = meters || {};
+  const g = graph || {};
+  if (p.bypass === true || !dyn.match || !g.matchNode) return 0;
+  return Number.isFinite(m.trim) ? m.trim : 0;
 }
 
 const page = typeof document !== 'undefined' ? document : null;
@@ -880,7 +1198,7 @@ if (page) {
     inputDeviceId: null,
     outputDeviceId: null,
     allowMicrophone: false,
-    meters: { band: 0, trim: 0, lookahead: 0, error: null, worklets: false },
+    meters: { guard: 0, band: 0, trim: 0, lookahead: 0, error: null, worklets: false },
     params: presetParams(STARTUP_PRESET_NAME),
     dynamics: { ...STARTUP_DYNAMICS },
     movieMode: true
@@ -896,6 +1214,22 @@ if (page) {
     typeof window !== 'undefined' && window && window.location ? window.location.search : ''
   );
   const audioJobs = [];
+
+  function dropAudioJobs() {
+    for (const job of audioJobs) {
+      job.dropped = true;
+      stopTracks(job.stream);
+      closeQuiet(job.ctx);
+      job.stream = null;
+      job.ctx = null;
+    }
+    audioJobs.length = 0;
+  }
+
+  function removeAudioJob(job) {
+    const idx = audioJobs.indexOf(job);
+    if (idx >= 0) audioJobs.splice(idx, 1);
+  }
 
   function closeQuiet(ctx) {
     if (!ctx || ctx.state === 'closed') return;
@@ -1061,7 +1395,6 @@ if (page) {
     state.dynamics = c.dynamics;
     if (changed && state.running && state.graph) {
       applyPresetToGraph(state.graph, state.params, state.dynamics);
-      applyDynamicsToGraph(state.graph, state.dynamics, state.params);
     }
     showFollowStatus();
   }
@@ -1174,12 +1507,13 @@ if (page) {
     if (labelsAreHidden(devices) && !allowMic) setStatus(HIDDEN_LABEL_STATUS);
   }
 
-  function readDynamics() {
+  function readDynamics(keepGuard = false) {
     const leveler = page.getElementById('dyn-leveler');
     const match = page.getElementById('dyn-match');
     const limiter = page.getElementById('dyn-limiter');
     const ceiling = page.getElementById('dyn-ceiling');
     return normaliseDynamics({
+      ...(keepGuard && state.dynamics && state.dynamics.bassGuard ? { bassGuard: true } : {}),
       leveler: leveler ? leveler.value : 'full',
       match: !!(match && match.checked),
       limiter: limiter ? limiter.value : 'fast',
@@ -1189,14 +1523,12 @@ if (page) {
 
   function stop(reason) {
     runGeneration += 1;
+    stopPaint();
+    stopLevelLog();
     clearDelayMeter();
-    for (const job of audioJobs) {
-      job.dropped = true;
-      stopTracks(job.stream);
-      closeQuiet(job.ctx);
-    }
-    audioJobs.length = 0;
+    dropAudioJobs();
     state.running = false;
+    disposeGraph(state.graph);
     stopTracks(state.stream);
     closeQuiet(state.ctx);
     state.stream = null;
@@ -1204,6 +1536,13 @@ if (page) {
     state.graph = null;
     state.inputDeviceId = null;
     state.outputDeviceId = null;
+    state.meters.guard = 0;
+    state.meters.band = 0;
+    state.meters.trim = 0;
+    state.meters.lookahead = 0;
+    if (levelerEl) levelerEl.textContent = '0.0 dB';
+    if (matchEl) matchEl.textContent = '0.0 dB';
+    if (limiterEl) limiterEl.textContent = '0.0 dB';
     if (startBtn) startBtn.disabled = false;
     if (stopBtn) stopBtn.disabled = true;
     if (clapBtn) clapBtn.disabled = true;
@@ -1212,10 +1551,14 @@ if (page) {
 
   async function start() {
     runGeneration += 1;
+    stopPaint();
+    stopLevelLog();
     clearDelayMeter();
+    dropAudioJobs();
     const myGen = runGeneration;
     // Before any await, so Stop can cancel a restart while permission or setSinkId is pending.
     if (stopBtn) stopBtn.disabled = false;
+    disposeGraph(state.graph);
     stopTracks(state.stream);
     closeQuiet(state.ctx);
     state.stream = null;
@@ -1235,138 +1578,147 @@ if (page) {
     };
     const allowMic = !!(micOverride && micOverride.checked);
 
-    let devices;
     try {
-      devices = await navigator.mediaDevices.enumerateDevices();
-    } catch (err) {
-      failCurrent(err.message || 'Could not list audio devices.');
-      return;
-    }
-    if (job.dropped) return;
-    if (labelsAreHidden(devices) && !allowMic) {
-      failCurrent(HIDDEN_LABEL_STATUS);
-      return;
-    }
-    if (labelsAreHidden(devices) && allowMic) {
-      devices = await primeHiddenLabels(myGen);
-      if (!devices || dead()) {
-        if (myGen === runGeneration) failCurrent();
+      let devices;
+      try {
+        devices = await navigator.mediaDevices.enumerateDevices();
+      } catch (err) {
+        failCurrent(err.message || 'Could not list audio devices.');
         return;
       }
-    }
-    const plan = planCapture(devices, {
-      allowMicrophone: allowMic,
-      inputDeviceId: inputSelect && inputSelect.value ? inputSelect.value : undefined,
-      outputDeviceId: outputSelect && outputSelect.value ? outputSelect.value : undefined,
-      preferredOutputLabel: preferredOutputLabel || undefined,
-      movieMode: !(movieToggle && movieToggle.checked === false)
-    });
-    if (!plan.ok) {
-      failCurrent(plan.error);
-      return;
-    }
-    let ctx;
-    try {
-      ctx = createMovieAudioContextWithFallback(plan.movieMode);
-    } catch (err) {
-      failCurrent(err.message || 'Could not open an audio context.');
-      return;
-    }
-    job.ctx = ctx;
-    if (typeof ctx.setSinkId !== 'function') {
-      closeQuiet(ctx);
-      failCurrent('This browser has no AudioContext.setSinkId. Open the bridge in Chrome so output can be pinned to your chosen device.');
-      return;
-    }
-    try {
-      await ctx.setSinkId(plan.outputDeviceId);
-    } catch (err) {
-      closeQuiet(ctx);
-      failCurrent('Could not pin output to the selected sink. ' + (err.message || ''));
-      return;
-    }
-    if (job.dropped) {
-      closeQuiet(ctx);
-      return;
-    }
-    if (!dead()) state.meters = { band: 0, trim: 0, lookahead: 0, error: null, worklets: false };
-    try {
-      await ctx.audioWorklet.addModule('dynamics.worklet.js');
-      await ctx.audioWorklet.addModule('pitch-shifter.worklet.js');
-      if (!dead()) state.meters.worklets = true;
-    } catch (err) {
-      if (!dead()) state.meters.error = err.message;
-    }
-    if (job.dropped) {
-      closeQuiet(ctx);
-      return;
-    }
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia(plan.constraints);
-    } catch (err) {
-      closeQuiet(ctx);
-      failCurrent('BlackHole capture failed. ' + (err.message || 'The microphone was not opened as a fallback.'));
-      return;
-    }
-    job.stream = stream;
-    if (dead()) {
-      stopTracks(stream);
-      closeQuiet(ctx);
-      job.stream = null;
-      job.ctx = null;
-      return;
-    }
-    state.movieMode = plan.movieMode;
-    state.allowMicrophone = allowMic;
-    const want = desiredSound();
-    state.params = want.params;
-    state.dynamics = want.dynamics;
-    const source = ctx.createMediaStreamSource(stream);
-    state.ctx = ctx;
-    state.stream = stream;
-    state.inputDeviceId = plan.inputDeviceId;
-    state.outputDeviceId = plan.outputDeviceId;
-    state.graph = wireGraph(ctx, source, state.params, state.dynamics, state.meters, state.movieMode);
-    if (ctx.state !== 'running') {
+      if (dead()) return;
+      if (labelsAreHidden(devices) && !allowMic) {
+        failCurrent(HIDDEN_LABEL_STATUS);
+        return;
+      }
+      if (labelsAreHidden(devices) && allowMic) {
+        devices = await primeHiddenLabels(myGen);
+        if (!devices || dead()) {
+          if (myGen === runGeneration) failCurrent();
+          return;
+        }
+      }
+      const plan = planCapture(devices, {
+        allowMicrophone: allowMic,
+        inputDeviceId: inputSelect && inputSelect.value ? inputSelect.value : undefined,
+        outputDeviceId: outputSelect && outputSelect.value ? outputSelect.value : undefined,
+        preferredOutputLabel: preferredOutputLabel || undefined,
+        movieMode: !(movieToggle && movieToggle.checked === false)
+      });
+      if (!plan.ok) {
+        failCurrent(plan.error);
+        return;
+      }
+      let ctx;
       try {
-        await ctx.resume();
+        ctx = createMovieAudioContextWithFallback(plan.movieMode);
       } catch (err) {
-        stopTracks(stream);
+        failCurrent(err.message || 'Could not open an audio context.');
+        return;
+      }
+      job.ctx = ctx;
+      if (typeof ctx.setSinkId !== 'function') {
         closeQuiet(ctx);
-        // A superseded start owns only its local stream and context.
-        // Clearing state or buttons here would tear down the newer capture.
-        if (myGen !== runGeneration) return;
-        state.ctx = null;
-        state.stream = null;
-        state.graph = null;
-        state.running = false;
-        failCurrent(err.message || 'Could not resume the audio context.');
+        failCurrent('This browser has no AudioContext.setSinkId. Open the bridge in Chrome so output can be pinned to your chosen device.');
+        return;
+      }
+      try {
+        await ctx.setSinkId(plan.outputDeviceId);
+      } catch (err) {
+        closeQuiet(ctx);
+        failCurrent('Could not pin output to the selected sink. ' + (err.message || ''));
         return;
       }
       if (dead()) {
+        closeQuiet(ctx);
+        return;
+      }
+      state.meters = { guard: 0, band: 0, trim: 0, lookahead: 0, error: null, worklets: false };
+      try {
+        await ctx.audioWorklet.addModule('dynamics.worklet.js');
+        await ctx.audioWorklet.addModule('pitch-shifter.worklet.js');
+        if (!dead()) state.meters.worklets = true;
+      } catch (err) {
+        if (!dead()) state.meters.error = err.message;
+      }
+      if (dead()) {
+        closeQuiet(ctx);
+        return;
+      }
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(plan.constraints);
+      } catch (err) {
+        closeQuiet(ctx);
+        failCurrent('BlackHole capture failed. ' + (err.message || 'The microphone was not opened as a fallback.'));
+        return;
+      }
+      job.stream = stream;
+      if (dead()) {
+        stopTracks(stream);
+        closeQuiet(ctx);
+        job.stream = null;
+        job.ctx = null;
+        return;
+      }
+      state.movieMode = plan.movieMode;
+      state.allowMicrophone = allowMic;
+      const want = desiredSound();
+      state.params = want.params;
+      state.dynamics = want.dynamics;
+      const source = ctx.createMediaStreamSource(stream);
+      state.ctx = ctx;
+      state.stream = stream;
+      state.inputDeviceId = plan.inputDeviceId;
+      state.outputDeviceId = plan.outputDeviceId;
+      const graph = wireGraph(ctx, source, state.params, state.dynamics, state.meters, state.movieMode);
+      state.graph = graph;
+      if (ctx.state !== 'running') {
+        try {
+          await ctx.resume();
+        } catch (err) {
+          disposeGraph(graph);
+          stopTracks(stream);
+          closeQuiet(ctx);
+          // A superseded start owns only its local stream and context.
+          // Clearing state or buttons here would tear down the newer capture.
+          if (myGen !== runGeneration) return;
+          state.ctx = null;
+          state.stream = null;
+          state.graph = null;
+          state.running = false;
+          failCurrent(err.message || 'Could not resume the audio context.');
+          return;
+        }
+        if (dead()) {
+          disposeGraph(graph);
+          stopTracks(stream);
+          closeQuiet(ctx);
+          return;
+        }
+      }
+      if (dead()) {
+        disposeGraph(graph);
         stopTracks(stream);
         closeQuiet(ctx);
         return;
       }
+      // The settings may have changed while the context was starting (a pick, or a message from Chrome).
+      // Until now those only reached state, so install the latest before going live.
+      applyPresetToGraph(state.graph, state.params, state.dynamics);
+      state.graph.live = true;
+      state.running = true;
+      startPaint();
+      startLevelLog();
+      observeDelay(ctx, stream, plan);
+      if (startBtn) startBtn.disabled = true;
+      if (stopBtn) stopBtn.disabled = false;
+      if (clapBtn) clapBtn.disabled = false;
+      const rate = ctx.sampleRate ? Math.round(ctx.sampleRate / 1000) + ' kHz' : '';
+      setStatus('Running. ' + plan.inputLabel + ' to ' + plan.outputLabel + (rate ? ' at ' + rate : '') + '.');
+    } finally {
+      removeAudioJob(job);
     }
-    if (dead()) {
-      stopTracks(stream);
-      closeQuiet(ctx);
-      return;
-    }
-    // The settings may have changed while the context was starting (a pick, or a message from Chrome).
-    // Until now those only reached state, so install the latest before going live.
-    applyPresetToGraph(state.graph, state.params, state.dynamics);
-    applyDynamicsToGraph(state.graph, state.dynamics, state.params);
-    state.graph.live = true;
-    state.running = true;
-    observeDelay(ctx, stream, plan);
-    if (startBtn) startBtn.disabled = true;
-    if (stopBtn) stopBtn.disabled = false;
-    if (clapBtn) clapBtn.disabled = false;
-    const rate = ctx.sampleRate ? Math.round(ctx.sampleRate / 1000) + ' kHz' : '';
-    setStatus('Running. ' + plan.inputLabel + ' to ' + plan.outputLabel + (rate ? ' at ' + rate : '') + '.');
   }
 
   async function primeHiddenLabels(myGen) {
@@ -1390,18 +1742,28 @@ if (page) {
   // Last 6 minutes of levels, 10 rows a second, kept in memory only until Save levels downloads them.
   const levelLog = [];
   const LEVEL_LOG_MAX = 3600;
+  let levelLogTimer = null;
   function currentReductions() {
     return appliedReductions(state.graph, state.params, state.dynamics, state.meters);
   }
-  if (typeof setInterval === 'function') setInterval(() => {
-    if (!state.running || !state.ctx || !state.graph || !state.graph.inputAnalyser) return;
-    try {
-      const row = levelSnapshot(state.graph, state.ctx.sampleRate, currentReductions());
-      row.bridgeDelayMs = delayMeter?.ms ?? null;
-      levelLog.push(row);
-      if (levelLog.length > LEVEL_LOG_MAX) levelLog.shift();
-    } catch (err) { /* analyser not ready */ }
-  }, 100);
+  function stopLevelLog() {
+    if (levelLogTimer != null) {
+      if (typeof clearInterval === 'function') clearInterval(levelLogTimer);
+      levelLogTimer = null;
+    }
+  }
+  function startLevelLog() {
+    if (levelLogTimer != null || typeof setInterval !== 'function') return;
+    levelLogTimer = setInterval(() => {
+      if (!state.running || !state.ctx || !state.graph || !state.graph.inputAnalyser) return;
+      try {
+        const row = levelSnapshot(state.graph, state.ctx.sampleRate, currentReductions());
+        row.bridgeDelayMs = delayMeter?.ms ?? null;
+        levelLog.push(row);
+        if (levelLog.length > LEVEL_LOG_MAX) levelLog.shift();
+      } catch (err) { /* analyser not ready */ }
+    }, 100);
+  }
   function saveLevels() {
     const body = JSON.stringify({
       saved: new Date().toISOString(),
@@ -1412,26 +1774,58 @@ if (page) {
       bands: LEVEL_BANDS,
       rows: levelLog
     });
+    const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
     const a = page.createElement('a');
-    a.href = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
+    a.href = url;
     a.download = 'bridge-levels-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
     page.body.appendChild(a);
     a.click();
     a.remove();
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      if (typeof setTimeout === 'function') setTimeout(() => { try { URL.revokeObjectURL(url); } catch (err) { /* ignore */ } }, 1000);
+      else URL.revokeObjectURL(url);
+    }
     setStatus('Saved ' + levelLog.length + ' level readings (numbers only, no audio) to Downloads.');
   }
   if (page.getElementById('save-levels')) page.getElementById('save-levels').addEventListener('click', saveLevels);
 
+  let rafId = null;
+  let paintActive = false;
+  let paintInBins = null;
+  let paintOutBins = null;
+  const scheduleFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null;
+  const cancelFrame = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null;
+
+  function stopPaint() {
+    paintActive = false;
+    if (rafId != null && cancelFrame) cancelFrame(rafId);
+    rafId = null;
+  }
+
+  function startPaint() {
+    if (!scheduleFrame || !state.running || paintActive) return;
+    if (page.visibilityState === 'hidden') return;
+    paintActive = true;
+    rafId = scheduleFrame(paint);
+  }
+
   function paint() {
-    if (state.running && state.ctx && state.graph && spectrum) {
+    rafId = null;
+    if (!paintActive || !state.running || page.visibilityState === 'hidden') {
+      paintActive = false;
+      return;
+    }
+    if (state.ctx && state.graph && spectrum) {
       const g = spectrum.getContext('2d');
       const w = spectrum.width;
       const h = spectrum.height;
       g.clearRect(0, 0, w, h);
-      const bins = new Uint8Array(state.graph.inputAnalyser.frequencyBinCount);
-      state.graph.inputAnalyser.getByteFrequencyData(bins);
-      const outBins = new Uint8Array(state.graph.outputAnalyser.frequencyBinCount);
-      state.graph.outputAnalyser.getByteFrequencyData(outBins);
+      const inCount = state.graph.inputAnalyser.frequencyBinCount;
+      if (!paintInBins || paintInBins.length !== inCount) paintInBins = new Uint8Array(inCount);
+      state.graph.inputAnalyser.getByteFrequencyData(paintInBins);
+      const outCount = state.graph.outputAnalyser.frequencyBinCount;
+      if (!paintOutBins || paintOutBins.length !== outCount) paintOutBins = new Uint8Array(outCount);
+      state.graph.outputAnalyser.getByteFrequencyData(paintOutBins);
       const draw = (data, color) => {
         g.beginPath();
         const step = Math.max(1, Math.floor(data.length / w));
@@ -1444,15 +1838,16 @@ if (page) {
         g.strokeStyle = color;
         g.stroke();
       };
-      draw(bins, '#7d8da6');
-      draw(outBins, '#00e5ff');
+      draw(paintInBins, '#7d8da6');
+      draw(paintOutBins, '#00e5ff');
       const { leveler, limiter } = appliedReductions(state.graph, state.params, state.dynamics, state.meters);
+      const trim = appliedTrim(state.graph, state.params, state.dynamics, state.meters);
       if (levelerEl) levelerEl.textContent = leveler.toFixed(1) + ' dB';
-      if (matchEl) matchEl.textContent = state.meters.trim.toFixed(1) + ' dB';
+      if (matchEl) matchEl.textContent = trim.toFixed(1) + ' dB';
       if (limiterEl) limiterEl.textContent = limiter.toFixed(1) + ' dB';
       showCeiling(state.dynamics);
     }
-    if (state.running && state.ctx && latencyEl) {
+    if (state.ctx && latencyEl) {
       const delay = delayMeter?.ms;
       const output = latencyReadout(state.ctx).outputLatency;
       const waiting = delayMeterLoading || (delayMeter && !delayMeter.unavailable);
@@ -1461,7 +1856,11 @@ if (page) {
         : 'Output only ' + (output == null ? '—' : '≈ ' + Math.round(output * 1000) + ' ms');
       if (latencyEl.textContent !== text) latencyEl.textContent = text;
     }
-    requestAnimationFrame(paint);
+    if (paintActive && state.running && page.visibilityState !== 'hidden' && scheduleFrame) {
+      rafId = scheduleFrame(paint);
+    } else {
+      paintActive = false;
+    }
   }
 
   if (inputSelect) {
@@ -1501,9 +1900,10 @@ if (page) {
     state.params = presetParams(presetSelect ? presetSelect.value : DEFAULT_PRESET_NAME);
     if (state.running && state.graph) applyPresetToGraph(state.graph, state.params, state.dynamics);
   }
-  function onDynamicsChange() {
+  function onDynamicsChange(event) {
     stopFollowingForManualPick();
-    state.dynamics = readDynamics();
+    const keepGuard = !!(event && event.target && event.target.id && event.target.id !== 'dyn-leveler');
+    state.dynamics = readDynamics(keepGuard);
     showCeiling(state.dynamics);
     if (state.running && state.graph) applyDynamicsToGraph(state.graph, state.dynamics, state.params);
   }
@@ -1554,13 +1954,24 @@ if (page) {
         refreshDevices().catch(() => {});
         return;
       }
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const decision = captureMustStop(devices, state.inputDeviceId, state.allowMicrophone, state.outputDeviceId);
-      if (decision.stop) {
-        stop(decision.reason);
-        refreshDevices().catch(() => {});
+      const gen = runGeneration;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (!state.running || gen !== runGeneration) return;
+        const decision = captureMustStop(devices, state.inputDeviceId, state.allowMicrophone, state.outputDeviceId);
+        if (decision.stop) {
+          stop(decision.reason);
+          refreshDevices().catch(() => {});
+        }
+      } catch (err) {
+        /* ignore transient device enumeration errors */
       }
     });
   }
-  requestAnimationFrame(paint);
+  if (typeof page.addEventListener === 'function') {
+    page.addEventListener('visibilitychange', () => {
+      if (page.visibilityState === 'hidden') stopPaint();
+      else if (state.running) startPaint();
+    });
+  }
 }

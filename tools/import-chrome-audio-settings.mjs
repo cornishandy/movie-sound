@@ -63,7 +63,13 @@ if (current && !(named && same(current, named))) {
 const dyn = settings.dynamics || {};
 const startup = {
   preset: startupPreset || null,
-  dynamics: { leveler: dyn.leveler, match: dyn.match === true, limiter: dyn.limiter, ceiling: dyn.ceiling }
+  dynamics: {
+    ...(dyn.bassGuard === true ? { bassGuard: true } : {}),
+    leveler: dyn.leveler,
+    match: dyn.match === true,
+    limiter: dyn.limiter,
+    ceiling: dyn.ceiling
+  }
 };
 
 const body = `// Generated ${new Date().toISOString()} by tools/import-chrome-audio-settings.mjs

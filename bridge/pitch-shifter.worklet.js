@@ -12,6 +12,13 @@
 // than one 1.33 ms block, and running it ten times a second while unused pushed the engine to the edge of real time
 // (dropouts heard as clicks). Leaving 0 it starts afresh; it posts { primed: true } once it is producing audio and
 // { primed: false } when it parks or runs dry, and the graph opens its path only while it is primed.
+//
+// 1.5.13: the join search is worked out ahead, a slice per block, in the blocks between segments (the next search's
+// input is in hand as soon as a segment is made), so no block carries a whole search; the arithmetic and its order are
+// unchanged, so the joins and the sound are the same as 1.5.1 bit for bit (tests/unit/clicks.test.mjs). And a shift up
+// far enough for the read-out to fold the top of the spectrum back below 20 kHz (above +7.9 st at 96 kHz, +2.7 st at
+// 48 kHz, +1.5 st at 44.1 kHz) first low-passes the input (8th-order Butterworth at 90 % of the new Nyquist); smaller
+// shifts fold only into the inaudible band and stay unfiltered.
 
 const OVERLAP_MS = 8;        // crossfade between segments
 const SEQ_MIN_MS = 50;       // segment length at tempo 2 (pitch down an octave) ...
@@ -19,6 +26,8 @@ const SEQ_MAX_MS = 125;      // ... and at tempo 0.5 (pitch up an octave); 100 m
 const SEEK_MIN_MS = 15;      // search window for the best join, likewise 15 .. 25 ms
 const SEEK_MAX_MS = 25;
 const CUSHION = 1024;        // stretched samples kept in hand so the reader never runs dry while the shift moves
+// Butterworth order 8 as four biquads: the pole-pair Qs, 1 / (2 cos(pi (2k - 1) / 16)).
+const AA_Q = [0.5097955791041592, 0.6013448869350453, 0.8999762231364156, 2.5629154477415055];
 
 class PitchShifterProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
@@ -42,6 +51,13 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
     }
     this.midMix = new Float32Array(this.overlap);
     this.mix = new Float32Array(this.maxSeek + this.overlap);
+    this.vals = new Float64Array(this.maxSeek); // the search's score for each candidate offset
+    this.srchBase = -1;                         // input index the search in hand belongs to (-1: none)
+    this.srchMix = 0; this.srchDone = 0; this.srchNorm = 0;
+    this.aaOn = false; this.aaFresh = false; this.aaRatio = 0;
+    this.aaC = new Float64Array(5 * AA_Q.length);
+    this.aaS = [];
+    for (let c = 0; c < this.channels; c++) this.aaS.push(new Float64Array(4 * AA_Q.length));
     this.inStart = 0; this.inEnd = 0;   // unread input: [inStart, inEnd) (inStart may run ahead: input still to skip)
     this.stEnd = 0;                     // stretched audio: [0, stEnd)
     this.rsPos = 1;                     // fractional read position in the stretched audio (>= 1 for the cubic reader)
@@ -55,6 +71,8 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
     this.inStart = 0; this.inEnd = 0; this.stEnd = 0; this.rsPos = 1; this.skipFract = 0;
     for (let c = 0; c < this.channels; c++) this.mid[c].fill(0);
     this.midMix.fill(0);
+    this.srchBase = -1;
+    this.aaOn = false;
     this.setPrimed(false);
   }
 
@@ -78,18 +96,61 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
     for (let c = 0; c < this.channels; c++) {
       const src = input[c] || input[0];
       const dst = this.inBuf[c];
-      if (src) dst.set(src.subarray(0, n), this.inEnd);
+      if (src && this.aaOn) this.lowpass(c, src, n, dst, this.inEnd);
+      else if (src) dst.set(src.subarray(0, n), this.inEnd);
       else dst.fill(0, this.inEnd, this.inEnd + n);
     }
+    this.aaFresh = false;
     this.inEnd += n;
   }
 
   compactInput() {
+    const before = this.inStart;
     const pending = this.inStart - this.inEnd;
-    if (pending >= 0) { this.inEnd = 0; this.inStart = pending; return; }
-    for (let c = 0; c < this.channels; c++) this.inBuf[c].copyWithin(0, this.inStart, this.inEnd);
-    this.inEnd -= this.inStart;
-    this.inStart = 0;
+    if (pending >= 0) { this.inEnd = 0; this.inStart = pending; }
+    else {
+      for (let c = 0; c < this.channels; c++) this.inBuf[c].copyWithin(0, this.inStart, this.inEnd);
+      this.inEnd -= this.inStart;
+      this.inStart = 0;
+    }
+    if (this.srchBase >= 0) this.srchBase += this.inStart - before; // the search in hand moves with its input
+  }
+
+  // Anti-alias pre-filter for shifts up. Reading out `ratio` times faster folds input at f above fs / (2 ratio) down to
+  // fs - ratio f, which reaches the audible band (< 20 kHz) only when ratio > 2 - 40000 / fs. Then the input is
+  // low-passed at 90 % of fs / (2 ratio) first; otherwise it is left exactly as it was.
+  setAntiAlias(ratio) {
+    const fs = sampleRate;
+    if (!(ratio > 1 && ratio > 2 - 40000 / fs)) { this.aaOn = false; return; }
+    if (ratio !== this.aaRatio) {
+      const w0 = 2 * Math.PI * Math.min(0.45 * fs / ratio, 0.45 * fs) / fs;
+      const cosw = Math.cos(w0), sinw = Math.sin(w0);
+      for (let k = 0; k < AA_Q.length; k++) {
+        const alpha = sinw / (2 * AA_Q[k]), a0 = 1 + alpha;
+        const c = this.aaC, o = 5 * k;
+        c[o] = (1 - cosw) / 2 / a0; c[o + 1] = (1 - cosw) / a0; c[o + 2] = (1 - cosw) / 2 / a0;
+        c[o + 3] = -2 * cosw / a0; c[o + 4] = (1 - alpha) / a0;
+      }
+      this.aaRatio = ratio;
+    }
+    if (!this.aaOn) { this.aaOn = true; this.aaFresh = true; }
+  }
+
+  // The cascade over one channel's block. A filter that has just come on starts from the block's first sample held
+  // steady, so switching it in adds no step.
+  lowpass(ch, src, n, dst, at) {
+    const c = this.aaC, st = this.aaS[ch], sections = AA_Q.length;
+    if (this.aaFresh) st.fill(src[0]);
+    for (let i = 0; i < n; i++) {
+      let x = src[i];
+      for (let k = 0; k < sections; k++) {
+        const o = 5 * k, s = 4 * k;
+        const y = c[o] * x + c[o + 1] * st[s] + c[o + 2] * st[s + 1] - c[o + 3] * st[s + 2] - c[o + 4] * st[s + 3];
+        st[s + 1] = st[s]; st[s] = x; st[s + 3] = st[s + 2]; st[s + 2] = y;
+        x = y;
+      }
+      dst[at + i] = x;
+    }
   }
 
   compactStretched() {
@@ -102,21 +163,59 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
 
   // Where, within the search window, does the input best continue the previous segment's tail?
   // Normalised cross-correlation on the mono mix; the same offset is used for both channels.
+  // The scores were mostly worked out ahead (searchAhead); whatever is still missing is done now, the same way.
   bestOffset(seek) {
-    const ovl = this.overlap, mix = this.mix, midMix = this.midMix, base = this.inStart;
-    const L = this.inBuf[0], R = this.inBuf[1];
-    for (let k = 0; k < seek + ovl; k++) mix[k] = 0.5 * (L[base + k] + R[base + k]);
-    let norm = 0;
-    for (let j = 0; j < ovl; j++) norm += mix[j] * mix[j];
+    if (this.srchBase !== this.inStart) this.beginSearch();
+    // Bound remaining catch-up work per block so sudden pitch automation glides cannot overrun the audio budget;
+    // steady playback finishes ahead of time via searchAhead and stays bit-identical.
+    this.searchSome(seek, Math.max(32, Math.floor(this.maxSeek / 20)));
+    const scanned = Math.min(seek, this.srchDone);
+    const vals = this.vals;
     let best = 0, bestVal = -Infinity;
-    for (let i = 0; i < seek; i++) {
-      let corr = 0;
-      for (let j = 0; j < ovl; j++) corr += mix[i + j] * midMix[j];
-      const val = norm > 1e-9 ? corr / Math.sqrt(norm) : 0;
+    for (let i = 0; i < scanned; i++) {
+      const val = vals[i];
       if (val > bestVal) { bestVal = val; best = i; }
-      norm += mix[i + ovl] * mix[i + ovl] - mix[i] * mix[i];
     }
     return best;
+  }
+
+  beginSearch() {
+    this.srchBase = this.inStart; this.srchMix = 0; this.srchDone = 0; this.srchNorm = 0;
+  }
+
+  // Score candidate offsets in order, at most `limit` of them and none past `upTo`, as far as the input in hand allows.
+  // Candidate i needs mix[0 .. i + ovl]. Same terms in the same order as one whole search: identical scores.
+  searchSome(upTo, limit) {
+    const ovl = this.overlap, mix = this.mix, midMix = this.midMix, vals = this.vals, base = this.srchBase;
+    const have = Math.min(this.maxSeek + ovl, this.inEnd - base);
+    if (have > this.srchMix) {
+      const L = this.inBuf[0], R = this.inBuf[1];
+      for (let k = this.srchMix; k < have; k++) mix[k] = 0.5 * (L[base + k] + R[base + k]);
+      if (this.srchMix < ovl && have >= ovl) {
+        let norm = 0;
+        for (let j = 0; j < ovl; j++) norm += mix[j] * mix[j];
+        this.srchNorm = norm;
+      }
+      this.srchMix = have;
+    }
+    if (this.srchMix < ovl) return;
+    let i = this.srchDone, norm = this.srchNorm;
+    const end = Math.min(upTo, i + limit, this.srchMix - ovl);
+    for (; i < end; i++) {
+      let corr = 0;
+      for (let j = 0; j < ovl; j++) corr += mix[i + j] * midMix[j];
+      vals[i] = norm > 1e-9 ? corr / Math.sqrt(norm) : 0;
+      norm += mix[i + ovl] * mix[i + ovl] - mix[i] * mix[i];
+    }
+    this.srchDone = i; this.srchNorm = norm;
+  }
+
+  // One slice of the next search, so the block that makes the segment has (almost) nothing left to do. `blocksLeft`:
+  // this block and the ones still to come before that segment is due; the rest of the search is shared out evenly.
+  searchAhead(blocksLeft) {
+    if (this.srchBase !== this.inStart) this.beginSearch();
+    const rest = this.maxSeek - this.srchDone;
+    if (rest > 0) this.searchSome(this.maxSeek, Math.ceil(rest / Math.max(1, blocksLeft)));
   }
 
   // One segment: crossfade in from the previous tail, copy the body, remember the new tail,
@@ -133,6 +232,7 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
       mb.set(ib.subarray(base + seq - ovl, base + seq));
     }
     for (let j = 0; j < ovl; j++) this.midMix[j] = 0.5 * (this.mid[0][j] + this.mid[1][j]);
+    this.srchBase = -1; // the tail changed: the next search starts afresh
     this.stEnd += seq - ovl;
     this.skipFract += tempo * (seq - ovl);
     const skip = Math.floor(this.skipFract);
@@ -154,6 +254,7 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
     const { seq, seek } = this.lengths(tempo);
     const ovl = this.overlap;
 
+    this.setAntiAlias(ratio);
     this.appendInput(inputs[0] || [], n);
     if (Math.floor(this.rsPos) > this.stCap / 2) this.compactStretched();
 
@@ -180,6 +281,10 @@ class PitchShifterProcessor extends AudioWorkletProcessor {
       this.stretchOnce(seqUse, tempo * step);
       if (!this.primed) break; // one segment per block before the first read, so the input lead builds up
     }
+    // The next segment is due once the reader has used up what is in hand above `target` (before the first read: once
+    // the input for a full segment is in).
+    this.searchAhead(this.primed ? Math.floor((this.stEnd - this.rsPos - target) / (n * ratio)) + 1
+      : Math.ceil((seq + seek - (this.inEnd - this.inStart)) / n));
 
     // Start reading once enough is in hand and the input will be ready for the next full segment in time.
     if (!this.primed) {
