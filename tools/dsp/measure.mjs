@@ -11,17 +11,29 @@ export const BANDS = {
   rumble: [40, 100]        // the LFE bed of the rumble scenario
 };
 
+// Web Audio high-pass Q is in dB; matches STEEP_Q in bridge/bridge.js (4th-order Butterworth).
+const STEEP_Q = [0.541196100146197, 1.306562964876377].map((q) => 20 * Math.log10(q));
+
 // The static EQ the bridge builds for these params (HPF, low shelf, peaking mid, high shelf), as |H(f)| in dB.
 export function eqResponse(bridge, params, fs) {
   const spec = bridge.DSP_SPEC;
   if (params.bypass) return () => 0;
+  const off = params.stageBypass || {};
+  const hpfFreq = off.hpf ? 20 : (params.hpf || 30);
+  const steep = !off.hpf && params.hpfSlope === 24;
+  const tight = params.bassShape === 'tight';
+  const bassGain = off.bass ? 0 : (params.bass || 0);
+  const bassShelf = tight ? 100 : params.bassShape === 'deep' ? 80 : spec.bass.frequency;
   const secs = [
-    biquadCoefficients('highpass', params.hpf, spec.hpf.Q, 0, fs),
-    biquadCoefficients('lowshelf', spec.bass.frequency, 1, params.bass, fs),
-    biquadCoefficients('peaking', spec.mid.frequency, spec.mid.Q, params.mid, fs),
-    biquadCoefficients('highshelf', spec.high.frequency, 1, params.high, fs)
+    ...(steep
+      ? STEEP_Q.map((q) => biquadCoefficients('highpass', hpfFreq, q, 0, fs))
+      : [biquadCoefficients('highpass', hpfFreq, spec.hpf.Q, 0, fs)]),
+    biquadCoefficients('lowshelf', bassShelf, 1, tight ? bassGain / 2 : bassGain, fs),
+    ...(tight ? [biquadCoefficients('lowshelf', 100, 1, bassGain / 2, fs)] : []),
+    biquadCoefficients('peaking', spec.mid.frequency, spec.mid.Q, off.mid ? 0 : params.mid, fs),
+    biquadCoefficients('highshelf', spec.high.frequency, 1, off.high ? 0 : params.high, fs)
   ];
-  const g = params.gain == null ? 1 : params.gain;
+  const g = off.gain ? 1 : (params.gain == null ? 1 : params.gain);
   return (f) => secs.reduce((s, c) => s + biquadResponseDb(c, f, fs), 0) + 20 * Math.log10(g);
 }
 

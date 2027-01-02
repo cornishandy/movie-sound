@@ -15,6 +15,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { loadBridge, loadWorklets, renderChain } from '../tools/dsp/sim.mjs';
+import { eqResponse, eqBandGain } from '../tools/dsp/measure.mjs';
+import * as S from '../tools/dsp/signals.mjs';
 import * as M from '../tools/dsp/metrics.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -699,6 +701,35 @@ test('audioJobs stays bounded (<= 1 active, 0 settled) under rapid repeated star
   assert.equal(h.audit.audioJobs.length, 0);
   assert.equal(h.contexts.filter((c) => !c.closed).length, 0);
   assert.equal(h.streams.filter((t) => !t.stopped).length, 0);
+});
+
+test('measure.eqResponse models hpfSlope 24 and bassShape tight/deep accurately against simulated chain', () => {
+  const bridge = loadBridge();
+  const fsRate = 48000;
+  const n = Math.floor(1.5 * fsRate);
+  const opt = { from: Math.floor(0.5 * fsRate), to: n };
+  const casesToCheck = [
+    { name: 'steep24-classic', params: { bass: 6, hpf: 80, mid: 0, high: 0, gain: 1, hpfSlope: 24, autoBalance: false } },
+    { name: 'tight-bass', params: { bass: 10, hpf: 30, mid: 0, high: 0, gain: 1, bassShape: 'tight', autoBalance: false } },
+    { name: 'deep-bass', params: { bass: 10, hpf: 30, mid: 0, high: 0, gain: 1, bassShape: 'deep', autoBalance: false } },
+    { name: 'steep24-deep', params: { bass: 8, hpf: 60, mid: 2, high: 1, gain: 1, hpfSlope: 24, bassShape: 'deep', autoBalance: false } }
+  ];
+  const offDyn = { leveler: 'full', match: false, limiter: 'fast', ceiling: 'clean' };
+  // Measure at steady-state discrete tones across the low-end crossover and dialogue band (fast limiter adds +0.18 dB static makeup).
+  for (const c of casesToCheck) {
+    const H = eqResponse(bridge, c.params, fsRate);
+    for (const freq of [50, 80, 100, 120, 1000]) {
+      const tone = new Float32Array(n);
+      for (let i = 0; i < n; i++) tone[i] = 0.01 * Math.sin((2 * Math.PI * freq * i) / fsRate);
+      const [L, R] = S.stereo(tone, fsRate);
+      const out = renderChain(bridge, c.params, offDyn, L, R, { sampleRate: fsRate });
+      const simDb = M.dbv(S.rms(out.L, opt.from, opt.to)) - M.dbv(S.rms(L, opt.from, opt.to));
+      const modelDb = H(freq) + 0.18;
+      assert.ok(Math.abs(simDb - modelDb) < 0.25, `${c.name} @ ${freq} Hz: sim=${simDb.toFixed(2)} dB vs model+makeup=${modelDb.toFixed(2)} dB`);
+    }
+    const band = eqBandGain(H, 40, 100, { slope: -1 });
+    assert.ok(Number.isFinite(band), `${c.name}: eqBandGain finite`);
+  }
 });
 
 // ------------------------------------------------------------------ run
